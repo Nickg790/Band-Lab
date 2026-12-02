@@ -46,7 +46,14 @@ struct InsightsStack: View {
                 NavigationLink { StrainDetail(night: night, prior: prior) } label: { activitiesCard }
                     .buttonStyle(.plain)
             }
+            if isLatest {
+                NavigationLink { BodyClockDetail() } label: { BodyClockCard() }
+                    .buttonStyle(.plain)
+            }
         }
+        // body clock: analyse on first show and again whenever a night is added or rescored (cached per night)
+        .onAppear { if BodyClock.shared.result == nil { BodyClock.shared.refresh(nights: engine.nights) } }
+        .onChange(of: engine.nights.last?.wake) { BodyClock.shared.refresh(nights: engine.nights) }
     }
 
     private func illnessCard(_ signs: Int) -> some View {
