@@ -1,0 +1,41 @@
+name: BandLab
+options:
+  bundleIdPrefix: dev.bandlab
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  Whoop5Protocol:
+    path: Packages/Whoop5Protocol
+targets:
+  BandLab:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - BandLab
+    dependencies:
+      - package: Whoop5Protocol
+        product: Whoop5Protocol
+      - sdk: SQLite3.tbd
+    info:
+      path: BandLab/Info.plist
+      properties:
+        CFBundleDisplayName: Band Lab
+        UILaunchScreen: {}
+        UIBackgroundModes: [bluetooth-central]
+        NSBluetoothAlwaysUsageDescription: Band Lab connects to your band to read heart rate, sleep and recovery data.
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIUserInterfaceStyle: Dark
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.bandlab.app
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_PREVIEWS: "NO"

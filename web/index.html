@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Band Lab</title>
+<style>
+  :root { --bg:#0e1013; --card:#171a1f; --line:#262a31; --text:#e9ecf1; --dim:#8b93a1; --accent:#3ddc97; --warn:#ffb547; --bad:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 -apple-system, system-ui, sans-serif;
+         padding:max(16px, env(safe-area-inset-top)) 16px 40px; }
+  h1 { font-size:20px; margin:4px 0 2px; letter-spacing:.3px; }
+  .sub { color:var(--dim); font-size:13px; margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); margin:0 0 10px; font-weight:600; }
+  button { width:100%; padding:13px; border-radius:11px; border:0; background:var(--accent); color:#06130d; font-weight:650;
+           font-size:15px; margin-top:8px; }
+  button.secondary { background:#252a32; color:var(--text); }
+  button:disabled { opacity:.4; }
+  .row { display:flex; justify-content:space-between; padding:5px 0; border-bottom:1px solid var(--line); gap:12px; }
+  .row:last-child { border-bottom:0; }
+  .row span:first-child { color:var(--dim); }
+  .row span:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+  .big { font-size:56px; font-weight:700; font-variant-numeric:tabular-nums; line-height:1; }
+  .big small { font-size:16px; color:var(--dim); font-weight:500; }
+  .status { font-size:14px; padding:9px 12px; border-radius:10px; background:#1d2127; color:var(--dim); }
+  .status.ok { color:var(--accent); } .status.warn { color:var(--warn); } .status.bad { color:var(--bad); }
+  canvas { width:100%; height:70px; display:block; margin-top:10px; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; font-variant-numeric:tabular-nums; }
+  th, td { text-align:right; padding:4px 3px; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--dim); font-weight:500; }
+  #log { font:11px/1.4 ui-monospace, Menlo, monospace; color:var(--dim); white-space:pre-wrap; max-height:220px; overflow:auto; }
+  .hidden { display:none; }
+  .verdict { font-size:16px; font-weight:650; margin:4px 0 8px; }
+</style>
+</head>
+<body>
+<h1>Band Lab</h1>
+<div class="sub">Read-only test for a WHOOP 5.0 band. Nothing here can erase, update or lock the band.</div>
+
+<div class="card">
+  <div id="status" class="status">Not connected. Close the WHOOP app first.</div>
+  <button id="connect">Connect to band</button>
+  <button id="disconnect" class="secondary hidden">Disconnect</button>
+</div>
+
+<div class="card hidden" id="infoCard">
+  <h2>Band</h2>
+  <div id="info"></div>
+</div>
+
+<div class="card hidden" id="liveCard">
+  <h2>Live heart rate</h2>
+  <div class="big"><span id="hr">--</span> <small>bpm</small></div>
+  <div class="row"><span>Beat-to-beat (R-R)</span><span id="rr">-</span></div>
+  <div class="row"><span>HRV, RMSSD (rolling 60 beats)</span><span id="rmssd">-</span></div>
+  <canvas id="spark" width="600" height="140"></canvas>
+  <button id="liveBtn">Start live</button>
+</div>
+
+<div class="card hidden" id="histCard">
+  <h2>Stored history test</h2>
+  <div class="sub" style="margin:0">Asks the band for stored data for 20 s without confirming receipt, so the band keeps all of it.</div>
+  <div id="histOut"></div>
+  <button id="histBtn">Test history download</button>
+</div>
+
+<div class="card hidden" id="logCard">
+  <h2>Log</h2>
+  <div id="log"></div>
+  <button id="saveBtn" class="secondary">Save raw data (.json)</button>
+</div>
+
+<script src="whoop5.js"></script>
+<script>
+"use strict";
+const W = window.Whoop5;
+const SERVICE = "fd4b0001-cce1-4033-93ce-002d5875f58a";
+const TO_BAND = "fd4b0002-cce1-4033-93ce-002d5875f58a";
+const NOTIFY = ["fd4b0003-cce1-4033-93ce-002d5875f58a", "fd4b0004-cce1-4033-93ce-002d5875f58a", "fd4b0005-cce1-4033-93ce-002d5875f58a"];
+
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const fmt = (s) => s ? new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "-";
+
+let device, toBand, seq = 0, live = false, stdHR = null;
+const replies = [], records = [], meta = [], frames = [], hrSeries = [], rrSeries = [];
+
+function status(text, cls = "") { $("status").textContent = text; $("status").className = "status " + cls; }
+function log(msg) {
+  const el = $("log");
+  el.textContent += `${new Date().toLocaleTimeString()}  ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+function rows(pairs) { return pairs.map(([k, v]) => `<div class="row"><span>${k}</span><span>${v}</span></div>`).join(""); }
+
+function onFrame(raw) {
+  frames.push({ t: Date.now() / 1000, hex: W.hex(raw) });
+  const d = W.decodeFrame(raw);
+  if (d.packet === "COMMAND_RESPONSE") replies.push(d);
+  else if (d.packet === "REALTIME_DATA") onLive(d.heart_rate, d.rr_ms);
+  else if (d.packet === "HISTORICAL_DATA" || d.packet === "REALTIME_RAW_DATA") records.push(d);
+  else if (d.packet === "METADATA") meta.push(d);
+  else if (d.packet === "EVENT") log(`event ${d.event_name}${d.battery_percent != null ? " " + d.battery_percent + "%" : ""}`);
+}
+
+function onLive(hr, rr) {
+  if (hr) { $("hr").textContent = hr; hrSeries.push(hr); if (hrSeries.length > 120) hrSeries.shift(); }
+  if (rr && rr.length) {
+    rrSeries.push(...rr); while (rrSeries.length > 61) rrSeries.shift();
+    $("rr").textContent = rr.join(", ") + " ms";
+    if (rrSeries.length > 3) {
+      let s = 0; for (let i = 1; i < rrSeries.length; i++) s += (rrSeries[i] - rrSeries[i - 1]) ** 2;
+      $("rmssd").textContent = Math.round(Math.sqrt(s / (rrSeries.length - 1))) + " ms";
+    }
+  }
+  drawSpark();
+}
+
+function drawSpark() {
+  const c = $("spark"), g = c.getContext("2d");
+  g.clearRect(0, 0, c.width, c.height);
+  if (hrSeries.length < 2) return;
+  const lo = Math.min(...hrSeries) - 3, hi = Math.max(...hrSeries) + 3;
+  g.strokeStyle = "#3ddc97"; g.lineWidth = 3; g.beginPath();
+  hrSeries.forEach((v, i) => {
+    const x = (i / (hrSeries.length - 1)) * c.width, y = c.height - ((v - lo) / (hi - lo)) * c.height;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  });
+  g.stroke();
+}
+
+async function send(cmd, args = []) {
+  seq = (seq + 1) & 0xff;
+  await toBand.writeValueWithResponse(W.buildCommand(cmd, args, seq));
+}
+
+async function ask(cmd, args = [0], ms = 3000, want = () => true) {
+  replies.length = 0;
+  await send(cmd, args);
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const r = replies.find((x) => x.command === cmd && want(x));
+    if (r) return r;
+    await sleep(50);
+  }
+  return null;
+}
+
+async function connect() {
+  if (!navigator.bluetooth) {
+    status("This browser has no Bluetooth access. On iPhone, open this page in the Bluefy app.", "bad");
+    return;
+  }
+  try {
+    status("Choose your band in the list ...");
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [SERVICE] }, { namePrefix: "NICK" }, { namePrefix: "WHOOP" }],
+      optionalServices: [SERVICE, "heart_rate"],
+    });
+    device.addEventListener("gattserverdisconnected", () => { status("Disconnected.", "warn"); log("disconnected"); live = false; $("liveBtn").textContent = "Start live"; });
+    status("Connecting ...");
+    const server = await device.gatt.connect();
+    log(`connected to ${device.name}`);
+    $("connect").classList.add("hidden"); $("disconnect").classList.remove("hidden");
+    $("logCard").classList.remove("hidden");
+    let svc;
+    try { svc = await server.getPrimaryService(SERVICE); } catch (e) { log("WHOOP service not available: " + e.message); }
+    let ok = false;
+    if (svc) {
+      try {
+        toBand = await svc.getCharacteristic(TO_BAND);
+        for (const uuid of NOTIFY) {
+          const ch = await svc.getCharacteristic(uuid);
+          const ra = new W.Reassembler();
+          ch.addEventListener("characteristicvaluechanged", (ev) => {
+            const v = ev.target.value;
+            for (const f of ra.feed(new Uint8Array(v.buffer, v.byteOffset, v.byteLength))) onFrame(f);
+          });
+          await ch.startNotifications();
+        }
+        ok = true;
+      } catch (e) {
+        log("band refused the data channel: " + e.message);
+      }
+    }
+    if (ok) {
+      status("Connected with full access to the band's data.", "ok");
+      ["infoCard", "liveCard", "histCard"].forEach((id) => $(id).classList.remove("hidden"));
+      await loadInfo();
+    } else {
+      status("Connected, but the band refused its data channel (no bond). Showing basic heart rate only.", "warn");
+      await startStandardHR(server);
+    }
+  } catch (e) {
+    status("Could not connect: " + e.message, "bad");
+    log("error: " + e.message);
+  }
+}
+
+async function startStandardHR(server) {
+  try {
+    const svc = await server.getPrimaryService("heart_rate");
+    stdHR = await svc.getCharacteristic("heart_rate_measurement");
+    stdHR.addEventListener("characteristicvaluechanged", (ev) => {
+      const v = new Uint8Array(ev.target.value.buffer);
+      const flags = v[0];
+      const hr = flags & 1 ? v[1] | (v[2] << 8) : v[1];
+      onLive(hr, []);
+    });
+    await stdHR.startNotifications();
+    $("liveCard").classList.remove("hidden");
+    $("liveBtn").classList.add("hidden");
+  } catch (e) { log("standard heart rate failed: " + e.message); }
+}
+
+async function loadInfo() {
+  const hello = await ask(W.CMD.GET_HELLO, [1], 3000, (r) => r.hello);
+  const clock = await ask(W.CMD.GET_CLOCK, [0], 3000, (r) => r.clock_s);
+  const range = await ask(W.CMD.GET_DATA_RANGE, [0], 3000, (r) => r.range);
+  const p = [];
+  if (hello) p.push(["Firmware", hello.hello.firmware], ["Battery", hello.hello.battery_percent.toFixed(1) + " %"]);
+  else p.push(["Hello", "no reply"]);
+  if (clock) p.push(["Band clock", fmt(clock.clock_s)]);
+  if (range) {
+    const r = range.range, h = r.pages_behind != null ? (r.pages_behind / 245).toFixed(1) : "?";
+    p.push(["Unsynced data on band", `${r.pages_behind ?? "?"} pages (~${h} h)`],
+           ["Newest data written", fmt(r.newest_clock_s)],
+           ["Oldest kept (trim)", fmt(r.trim_clock_s)],
+           ["Ring capacity", r.total_pages ? `~${Math.round(r.total_pages / 245 / 24)} days` : "?"]);
+  } else p.push(["Storage", "no reply"]);
+  $("info").innerHTML = rows(p);
+  log(`info: ${JSON.stringify({ hello: hello && hello.hello, range: range && range.range })}`);
+}
+
+async function toggleLive() {
+  live = !live;
+  await send(W.CMD.TOGGLE_REALTIME_HR, [live ? 1 : 0]);
+  $("liveBtn").textContent = live ? "Stop live" : "Start live";
+  log(live ? "live heart rate on" : "live heart rate off");
+}
+
+async function testHistory() {
+  const btn = $("histBtn"); btn.disabled = true;
+  records.length = 0; meta.length = 0;
+  for (let s = 20; s > 0; s--) {
+    if (s === 20) await send(W.CMD.SEND_HISTORY, [0]);
+    btn.textContent = `Listening ... ${s}s (${records.length} records)`;
+    await sleep(1000);
+  }
+  await send(W.CMD.ABORT_HISTORY, [0]);
+  await sleep(800);
+  btn.disabled = false; btn.textContent = "Test history download";
+  if (!records.length) {
+    $("histOut").innerHTML = `<div class="verdict" style="color:var(--bad)">No history came back.</div>` +
+      rows([["Metadata seen", meta.map((m) => m.meta_type).join(", ") || "none"]]);
+    log("history: no records");
+    return;
+  }
+  const times = records.map((r) => r.unix_s).filter(Boolean);
+  const byLayout = {};
+  records.forEach((r) => (byLayout["R" + r.layout] = (byLayout["R" + r.layout] || 0) + 1));
+  const r18 = records.filter((r) => r.layout === 18 && r.heart_rate != null);
+  const step = Math.max(1, Math.floor(r18.length / 10));
+  const sample = r18.filter((_, i) => i % step === 0).slice(0, 10);
+  $("histOut").innerHTML =
+    `<div class="verdict" style="color:var(--accent)">History works: ${records.length} records</div>` +
+    rows([["From", fmt(Math.min(...times))], ["To", fmt(Math.max(...times))],
+          ["Record types", Object.entries(byLayout).map(([k, v]) => `${k}: ${v}`).join(", ")]]) +
+    (sample.length ? `<table><tr><th>Time</th><th>HR</th><th>Skin °C</th><th>SpO₂</th><th>State</th></tr>` +
+      sample.map((r) => `<tr><td>${fmt(r.unix_s)}</td><td>${r.heart_rate}</td><td>${r.skin_temp_c ?? "-"}</td><td>${r.spo2_percent ?? "-"}</td><td>${r.band_state}</td></tr>`).join("") +
+      `</table>` : "");
+  log(`history: ${records.length} records ${JSON.stringify(byLayout)}`);
+}
+
+function save() {
+  const blob = new Blob([JSON.stringify({ saved: new Date().toISOString(), device: device && device.name, frames }, null, 0)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `band-frames-${Date.now()}.json`;
+  a.click();
+}
+
+$("connect").onclick = connect;
+$("disconnect").onclick = () => { device && device.gatt.disconnect(); $("connect").classList.remove("hidden"); $("disconnect").classList.add("hidden"); };
+$("liveBtn").onclick = toggleLive;
+$("histBtn").onclick = testHistory;
+$("saveBtn").onclick = save;
+</script>
+</body>
+</html>

@@ -1,0 +1,205 @@
+import Foundation
+import Whoop5Protocol
+
+/// Turns raw band seconds into nights and days. Same methods as the PC lab (analysis.py), see docs/scoring-notes.md.
+/// Runs off the main thread; the UI only ever reads the finished `Night` summaries.
+final class Engine: ObservableObject {
+    static let shared = Engine()
+
+    @Published private(set) var nights: [Night] = Store.shared.nights()
+    @Published private(set) var whoopDays: [WhoopDay] = Store.shared.whoopDays()
+    @Published private(set) var busy = false
+
+    private let work = DispatchQueue(label: "bandlab.engine", qos: .utility)
+    private static let onsetLagS = 14 * 60 + 6
+    private static let rhrOffset = 4.9
+    private static let nightMergeS = 2 * 3600
+
+    init() {
+        NotificationCenter.default.addObserver(forName: .bandSynced, object: nil, queue: nil) { [weak self] _ in
+            self?.recompute()
+        }
+    }
+
+    func reloadWhoop() { whoopDays = Store.shared.whoopDays() }
+
+    /// Recompute nights from the last `days` of raw data (default: since the day before the newest saved night).
+    func recompute(days: Int? = nil) {
+        work.async {
+            DispatchQueue.main.async { self.busy = true }
+            let now = Int(Date().timeIntervalSince1970)
+            let newest = Store.shared.nights(limit: 1).last?.onset ?? 0
+            let from = days.map { now - $0 * 86_400 } ?? max(newest - 86_400, now - 21 * 86_400)
+            let records = Self.load(from: from - 3600, to: now)
+            var computed = self.computeNights(records)
+            let previous = Store.shared.nights().filter { $0.onset < from - 3600 }
+            computed = self.score(computed, previous: previous)
+            computed.forEach(Store.shared.saveNight)
+            Store.shared.prune(keepDays: Settings.rawRetentionDays)
+            let all = Store.shared.nights()
+            DispatchQueue.main.async { self.nights = all; self.busy = false }
+        }
+    }
+
+    // MARK: raw -> nights
+
+    static func load(from: Int, to: Int) -> [(RecordHeader, R18)] {
+        Store.shared.rawRecords(layout: 18, from: from, to: to).compactMap { raw in
+            if case let .record(h, .biometric(r))? = try? Whoop5Decoder.decode(raw) { return (h, r) }
+            return nil
+        }
+    }
+
+    private func computeNights(_ records: [(RecordHeader, R18)]) -> [Night] {
+        guard !records.isEmpty else { return [] }
+        let periods = Whoop5Experimental.sleepPeriods(records)
+        var groups: [[Whoop5Experimental.SleepPeriod]] = []
+        for p in periods {
+            if let last = groups.last?.last, Int(p.onsetUnix) - Int(last.offsetUnix) < Self.nightMergeS {
+                groups[groups.count - 1].append(p)
+            } else {
+                groups.append([p])
+            }
+        }
+        let times = records.map { Int($0.0.unix) }
+        func slice(_ lo: Int, _ hi: Int) -> ArraySlice<(RecordHeader, R18)> {
+            let a = times.partitionIndex { $0 >= lo }, b = times.partitionIndex { $0 > hi }
+            return records[a..<max(a, b)]
+        }
+        var out: [Night] = []
+        for (i, g) in groups.enumerated() {
+            let onsetBand = Int(g.first!.onsetUnix), wake = Int(g.last!.offsetUnix)
+            let inBedS = g.reduce(0) { $0 + $1.durationS }
+            let inside = slice(onsetBand, wake).filter { rec in
+                g.contains { $0.onsetUnix <= rec.0.unix && rec.0.unix <= $0.offsetUnix }
+            }
+            // HRV + resting HR from 5-minute buckets
+            var buckets: [Int: [(RecordHeader, R18)]] = [:]
+            for r in inside { buckets[(Int(r.0.unix) - onsetBand) / 300, default: []].append(r) }
+            var rmssds: [Double] = [], hrMeans: [Double] = []
+            for (_, rows) in buckets {
+                if let v = Whoop5Experimental.rmssdMs(rows.flatMap { $0.1.rrMs }) { rmssds.append(v) }
+                let hrs = rows.map { Int($0.1.heartRate) }.filter { (25...230).contains($0) }
+                if hrs.count >= 150 { hrMeans.append(Double(hrs.reduce(0, +)) / Double(hrs.count)) }
+            }
+            let resp = Whoop5Experimental.respiratoryRate(inside.flatMap { $0.1.rrMs }).compactMap(\.breathsPerMin)
+            let temps = inside.compactMap { $0.1.skinTempC }
+            let spo2 = Whoop5Experimental.spo2Windows(Array(inside)).compactMap(\.spo2Percent)
+            let onset = onsetBand - Self.onsetLagS
+            let next = i + 1 < groups.count ? Int(groups[i + 1].first!.onsetUnix) - Self.onsetLagS : (times.last ?? wake)
+            let cycle = slice(onset, next)
+            out.append(Night(
+                onset: onset, wake: wake, inBedMin: Double(inBedS) / 60, asleepMin: Double(inBedS) * 0.95 / 60,
+                hrv: Self.median(rmssds), rhr: hrMeans.min().map { $0 + Self.rhrOffset },
+                respRate: Self.median(resp), skinTempC: temps.isEmpty ? nil : temps.reduce(0, +) / Double(temps.count),
+                skinTempDev: nil, spo2: spo2.isEmpty ? nil : spo2.reduce(0, +) / Double(spo2.count),
+                sleepNeedMin: 0, sleepPerformance: 0, recovery: nil,
+                dayStrain: Self.dayStrain(cycle), calories: Self.calories(cycle, from: onset, to: next),
+                source: "band"))
+        }
+        return out
+    }
+
+    // MARK: scores
+
+    private func score(_ new: [Night], previous: [Night]) -> [Night] {
+        var history = previous
+        var out: [Night] = []
+        let whoop = whoopDays
+        for var n in new {
+            let prior = history.suffix(60)
+            // sleep need: baseline + half of last night's shortfall (capped) + strain need
+            let baseline = UserDefaults.standard.double(forKey: "sleepBaselineMin").nonZero ?? 465
+            let last = history.last
+            let debt = last.map { min(128, max(0, 0.5 * ($0.sleepNeedMin - $0.asleepMin))) } ?? 0
+            let strainNeed = last?.dayStrain.map { Self.strainNeedMin($0) } ?? 0
+            n.sleepNeedMin = baseline + debt + strainNeed
+            n.sleepPerformance = Self.sleepPerformance(asleep: n.asleepMin, need: n.sleepNeedMin, consistency: 80)
+            // skin temp deviation vs the previous 30 nights
+            let temps = prior.suffix(30).compactMap(\.skinTempC)
+            if let t = n.skinTempC, temps.count >= 3 { n.skinTempDev = t - temps.reduce(0, +) / Double(temps.count) }
+            // recovery: HRV vs personal baseline, sleep vs own average, resting HR vs own average
+            let hrvs = prior.suffix(30).compactMap(\.hrv) + (prior.count < 14 ? whoop.suffix(30).compactMap(\.hrv) : [])
+            let rhrs = prior.suffix(30).compactMap(\.rhr) + (prior.count < 14 ? whoop.suffix(30).compactMap(\.rhr) : [])
+            let sps = prior.suffix(30).map(\.sleepPerformance)
+            if let hrv = n.hrv, let rhr = n.rhr, hrvs.count >= 3 {
+                let base = exp(hrvs.map { log($0) }.reduce(0, +) / Double(hrvs.count))
+                let rhrBase = rhrs.isEmpty ? rhr : rhrs.reduce(0, +) / Double(rhrs.count)
+                let spBase = sps.isEmpty ? n.sleepPerformance : sps.reduce(0, +) / Double(sps.count)
+                let z = 0.35 + 2.45494 * log(hrv / base) + 0.20044 * (n.sleepPerformance - spBase) / 10
+                    - 0.11481 * (rhr - rhrBase)
+                n.recovery = 100 / (1 + exp(-z))
+            }
+            history.append(n)
+            out.append(n)
+        }
+        return out
+    }
+
+    static func sleepPerformance(asleep: Double, need: Double, consistency: Double) -> Double {
+        guard need > 0, asleep > 0 else { return 0 }
+        let v = 94.81929 - 4.67893 * pow(asleep / need, -2.88390) + 0.23588 * (consistency - 80)
+        return min(100, max(0, v))
+    }
+
+    static func strainNeedMin(_ s: Double) -> Double {
+        25995.162137 * pow(s, 0.728090984) * exp(0.167421361 * s) / 60_000
+    }
+
+    /// Day strain (DS-E): load from minutes with mean HR >= 94, 0-21 scale.
+    static func dayStrain(_ rows: ArraySlice<(RecordHeader, R18)>) -> Double? {
+        let minutes = perMinuteHR(rows)
+        guard !minutes.isEmpty else { return nil }
+        let load = minutes.values.filter { $0 >= 94 }.reduce(0) { $0 + exp(0.065 * ($1 - 100)) }
+        return min(21, 0.78115 * pow(load, 0.40855))
+    }
+
+    /// Calories: resting energy for every minute of the cycle + heart-rate based activity energy (Keytel) when
+    /// HR is clearly above resting. Calibrated against WHOOP's numbers in the PC lab later.
+    static func calories(_ rows: ArraySlice<(RecordHeader, R18)>, from: Int, to: Int) -> Double? {
+        let p = Profile.current
+        let minutes = perMinuteHR(rows)
+        let total = max(1, (to - from) / 60)
+        let restPerMin = p.bmr / 1440
+        var kcal = Double(total) * restPerMin
+        for (_, hr) in minutes where hr >= 90 {
+            let active = p.isMale
+                ? (-55.0969 + 0.6309 * hr + 0.1988 * p.weightKg + 0.2017 * p.age) / 4.184
+                : (-20.4022 + 0.4472 * hr - 0.1263 * p.weightKg + 0.074 * p.age) / 4.184
+            kcal += max(0, active - restPerMin)
+        }
+        return kcal
+    }
+
+    static func perMinuteHR(_ rows: ArraySlice<(RecordHeader, R18)>) -> [Int: Double] {
+        var sums: [Int: (Int, Int)] = [:]
+        for (h, r) in rows where (25...230).contains(Int(r.heartRate)) {
+            let m = Int(h.unix) / 60
+            let s = sums[m] ?? (0, 0)
+            sums[m] = (s.0 + Int(r.heartRate), s.1 + 1)
+        }
+        return sums.mapValues { Double($0.0) / Double($0.1) }
+    }
+
+    static func median(_ v: [Double]) -> Double? {
+        guard !v.isEmpty else { return nil }
+        let s = v.sorted()
+        return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
+    }
+}
+
+private extension Double {
+    var nonZero: Double? { self == 0 ? nil : self }
+}
+
+extension Array {
+    /// Index of the first element satisfying `pred`, assuming the array is partitioned (binary search).
+    func partitionIndex(where pred: (Element) -> Bool) -> Int {
+        var lo = 0, hi = count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if pred(self[mid]) { hi = mid } else { lo = mid + 1 }
+        }
+        return lo
+    }
+}

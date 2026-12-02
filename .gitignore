@@ -1,0 +1,15 @@
+# personal data never leaves this PC
+data/
+*.sqlite
+*.db
+*.jsonl
+
+# environments / builds
+.venv/
+__pycache__/
+*.pyc
+ios/build/
+ios/*.xcodeproj/
+ios/Payload/
+ios/*.ipa
+.DS_Store
