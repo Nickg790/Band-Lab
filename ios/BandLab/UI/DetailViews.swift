@@ -7,7 +7,12 @@ private func hm(_ unix: Int) -> String {
     Date(timeIntervalSince1970: TimeInterval(unix)).formatted(date: .omitted, time: .shortened)
 }
 
-private func hours(_ min: Double) -> String { String(format: "%d:%02d", Int(min) / 60, Int(min) % 60) }
+/// A duration, never mistakable for a clock time: "4h 47m", "38m".
+func durationText(_ min: Double) -> String {
+    let m = Int(min.rounded())
+    return m >= 60 ? String(format: "%dh %02dm", m / 60, m % 60) : "\(m)m"
+}
+private func hours(_ min: Double) -> String { durationText(min) }
 
 struct HRPoint: Identifiable {
     let id = UUID()
@@ -188,7 +193,7 @@ struct SleepDetail: View {
                     Row(name: "Sleep debt", value: hours(max(0, n.sleepNeedMin - n.asleepMin)))
                     Row(name: "Respiratory rate", value: n.respRate.map { String(format: "%.1f /min", $0) } ?? "–")
                     Row(name: "Blood oxygen", value: n.spo2.map { String(format: "%.1f%%", $0) } ?? "–")
-                    Row(name: "Skin temperature", value: n.skinTempDev.map { String(format: "%+.1f °C vs usual", $0) } ?? "–")
+                    Row(name: "Skin temperature", value: skinText(n))
                 }
                 Section("Heart rate overnight") {
                     HRChart(points: series.points, color: Theme.sleep)
@@ -335,4 +340,16 @@ struct StrainDetail: View {
             }
         }
     }
+}
+
+/// Skin temperature vs your usual: previous band nights when there are enough, else your WHOOP average.
+private func skinText(_ n: Night) -> String {
+    if let d = n.skinTempDev { return String(format: "%+.1f °C vs usual", d) }
+    guard let t = n.skinTempC else { return "–" }
+    let whoop = Engine.shared.whoopDays.suffix(60).compactMap(\.skinTemp)
+    if !whoop.isEmpty {
+        let avg = whoop.reduce(0, +) / Double(whoop.count)
+        if abs(t - avg) < 3 { return String(format: "%.1f °C (%+.1f vs WHOOP avg)", t, t - avg) }
+    }
+    return String(format: "%.1f °C", t)
 }

@@ -63,7 +63,7 @@ struct StageBreakdown: View {
     let night: Night
     let prior: [Night]
 
-    private func hm(_ min: Double) -> String { String(format: "%d:%02d", Int(min) / 60, Int(min) % 60) }
+    private func hm(_ min: Double) -> String { durationText(min) }
 
     var body: some View {
         let asleep = max(1, night.asleepMin)

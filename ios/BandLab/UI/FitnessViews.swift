@@ -93,7 +93,7 @@ struct ZoneBars: View {
                             .frame(width: max(4, g.size.width * minutes[i] / max(1, minutes.dropFirst().max() ?? 1)))
                     }
                     .frame(height: 10)
-                    Text(String(format: "%d:%02d", Int(minutes[i]) / 60, Int(minutes[i]) % 60))
+                    Text(durationText(minutes[i]))
                         .font(.subheadline).monospacedDigit().foregroundStyle(.secondary).frame(width: 48, alignment: .trailing)
                 }
             }
