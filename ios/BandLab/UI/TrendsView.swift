@@ -28,6 +28,14 @@ struct TrendsView: View {
         return (w + b).filter { $0.date >= start }.sorted { $0.date < $1.date }
     }
 
+    /// Recovery per morning (yyyy-MM-dd): band nights first, WHOOP history where there is no band night.
+    private var recoveryByDay: [String: Double] {
+        var out: [String: Double] = [:]
+        for d in engine.whoopDays { if let r = d.recovery { out[d.day] = r } }
+        for n in engine.nights { if let r = n.recovery { out[Self.dayFormat.string(from: n.date)] = r } }
+        return out
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -36,10 +44,11 @@ struct TrendsView: View {
                         Text("30 days").tag(30); Text("90 days").tag(90); Text("1 year").tag(365); Text("All").tag(3650)
                     }
                     .pickerStyle(.segmented)
-                    chart("Recovery", "%", points(\.recovery, \.recovery))
+                    RecoveryCalendar(recoveryByDay: recoveryByDay)
+                    chart("Recovery", "%", points(\.recovery, \.recovery), color: Theme.recovery)
                     chart("HRV", "ms", points(\.hrv, \.hrv))
                     chart("Resting heart rate", "bpm", points(\.rhr, \.rhr))
-                    chart("Sleep performance", "%", points(\.sleepPerformanceOpt, \.sleepPerformance))
+                    chart("Sleep performance", "%", points(\.sleepPerformanceOpt, \.sleepPerformance), color: Theme.sleepPerformance)
                     chart("Day strain", "", points(\.dayStrain, \.strain))
                 }
                 .padding()
@@ -49,7 +58,7 @@ struct TrendsView: View {
     }
 
     @ViewBuilder
-    private func chart(_ title: String, _ unit: String, _ pts: [Point]) -> some View {
+    private func chart(_ title: String, _ unit: String, _ pts: [Point], color: ((Double?) -> Color)? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title).font(.headline)
@@ -63,6 +72,11 @@ struct TrendsView: View {
                     LineMark(x: .value("Date", p.date), y: .value(title, p.value))
                         .interpolationMethod(.monotone)
                         .foregroundStyle(by: .value("Source", p.source))
+                    if let color {
+                        PointMark(x: .value("Date", p.date), y: .value(title, p.value))
+                            .symbolSize(range <= 90 ? 30 : 12)
+                            .foregroundStyle(color(p.value))
+                    }
                 }
                 .chartForegroundStyleScale(["WHOOP history": Color.gray, "Band": Theme.accent])
                 .chartYScale(domain: .automatic(includesZero: false))
@@ -76,4 +90,67 @@ struct TrendsView: View {
 
 private extension Night {
     var sleepPerformanceOpt: Double? { sleepPerformance > 0 ? sleepPerformance : nil }
+}
+
+/// Month calendar with each day's number coloured by that morning's recovery (red / yellow / green).
+struct RecoveryCalendar: View {
+    let recoveryByDay: [String: Double]
+    @State private var month = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: Date()))!
+
+    private let cal = Calendar.current
+    private static let key: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
+    private static let title: DateFormatter = { let f = DateFormatter(); f.dateFormat = "LLLL yyyy"; return f }()
+
+    private var days: [Date?] {
+        guard let range = cal.range(of: .day, in: .month, for: month) else { return [] }
+        let lead = (cal.component(.weekday, from: month) - cal.firstWeekday + 7) % 7
+        return Array(repeating: nil, count: lead) + range.map { cal.date(byAdding: .day, value: $0 - 1, to: month) }
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Button { shift(-1) } label: { Image(systemName: "chevron.left") }
+                Spacer()
+                Text(Self.title.string(from: month).uppercased()).font(.headline)
+                Spacer()
+                Button { shift(1) } label: { Image(systemName: "chevron.right") }
+            }
+            let symbols = cal.veryShortWeekdaySymbols
+            let ordered = Array(symbols[(cal.firstWeekday - 1)...] + symbols[..<(cal.firstWeekday - 1)])
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 12) {
+                ForEach(Array(ordered.enumerated()), id: \.offset) { _, s in
+                    Text(s).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                ForEach(Array(days.enumerated()), id: \.offset) { _, day in
+                    if let day {
+                        let r = recoveryByDay[Self.key.string(from: day)]
+                        VStack(spacing: 2) {
+                            Text("\(cal.component(.day, from: day))")
+                                .font(.body.weight(.bold)).monospacedDigit()
+                                .foregroundStyle(r == nil ? Color.secondary : Theme.recovery(r))
+                            Text(r.map { String(format: "%.0f", $0) } ?? " ")
+                                .font(.system(size: 9)).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    } else {
+                        Color.clear.frame(height: 30)
+                    }
+                }
+            }
+            HStack(spacing: 14) {
+                legend(Theme.red, "< 34%"); legend(Theme.yellow, "34–66%"); legend(Theme.green, "≥ 67%")
+            }
+            .font(.caption)
+        }
+        .padding()
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func legend(_ c: Color, _ t: String) -> some View {
+        HStack(spacing: 4) { Circle().fill(c).frame(width: 8, height: 8); Text(t).foregroundStyle(.secondary) }
+    }
+
+    private func shift(_ n: Int) {
+        if let m = cal.date(byAdding: .month, value: n, to: month) { month = m }
+    }
 }

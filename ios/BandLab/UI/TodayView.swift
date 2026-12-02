@@ -13,7 +13,8 @@ struct TodayView: View {
                 VStack(spacing: 16) {
                     StatusChip()
                     HStack(spacing: 10) {
-                        Dial(label: "Sleep", value: night?.sleepPerformance, max: 100, unit: "%", color: Theme.sleep)
+                        Dial(label: "Sleep", value: night?.sleepPerformance, max: 100, unit: "%",
+                             color: Theme.sleepPerformance(night?.sleepPerformance))
                         Dial(label: "Recovery", value: night?.recovery, max: 100, unit: "%",
                              color: Theme.recovery(night?.recovery))
                         Dial(label: "Strain", value: night?.dayStrain, max: 21, unit: "", color: Theme.strain, decimals: 1)
@@ -124,6 +125,7 @@ struct MetricRow: View {
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text(format(value) + " " + unit).font(.body.weight(.semibold)).monospacedDigit()
+                    .foregroundStyle(Theme.versusUsual(value, usual: base, higherIsBetter: higherIsBetter))
                 if let base { Text("usual " + format(base)).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
             }
             arrow.frame(width: 14)
@@ -142,7 +144,7 @@ struct MetricRow: View {
             let up = v > b
             Image(systemName: up ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill")
                 .font(.system(size: 9))
-                .foregroundStyle(up == good ? .green : .orange)
+                .foregroundStyle(up == good ? Theme.green : Theme.red)
         } else {
             Color.clear
         }

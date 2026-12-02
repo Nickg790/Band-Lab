@@ -39,11 +39,27 @@ enum Theme {
     static let card = Color(white: 0.11)
     static let line = Color(white: 0.2)
 
-    /// Recovery colour bands, like a traffic light: low / medium / high.
+    // Traffic-light colours (tuned to read well on the dark background)
+    static let green = Color(red: 0.16, green: 0.78, blue: 0.35)
+    static let yellow = Color(red: 0.99, green: 0.76, blue: 0.13)
+    static let red = Color(red: 0.95, green: 0.30, blue: 0.30)
+
+    /// Recovery: red < 34 %, yellow 34–66 %, green ≥ 67 %.
     static func recovery(_ v: Double?) -> Color {
         guard let v else { return .gray }
-        if v >= 67 { return Color(red: 0.05, green: 0.64, blue: 0.05) }
-        if v >= 34 { return Color(red: 0.98, green: 0.70, blue: 0.10) }
-        return Color(red: 0.82, green: 0.23, blue: 0.23)
+        return v >= 67 ? green : v >= 34 ? yellow : red
+    }
+
+    /// Sleep performance: red < 70 % (poor), yellow 70–84 % (sufficient), green ≥ 85 % (optimal).
+    static func sleepPerformance(_ v: Double?) -> Color {
+        guard let v else { return .gray }
+        return v >= 85 ? green : v >= 70 ? yellow : red
+    }
+
+    /// A metric vs your usual value: green = at or better than usual, yellow = a bit worse, red = clearly worse.
+    static func versusUsual(_ value: Double?, usual: Double?, higherIsBetter: Bool?) -> Color {
+        guard let v = value, let b = usual, let good = higherIsBetter, b != 0 else { return .primary }
+        let change = (v - b) / abs(b) * (good ? 1 : -1)
+        return change >= -0.03 ? green : change > -0.10 ? yellow : red
     }
 }
