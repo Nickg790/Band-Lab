@@ -13,7 +13,7 @@ import Whoop5Protocol
 ///
 /// Times are kept as "minutes since the previous noon" (local time): 720 = midnight, 960 = 4:00 AM. That keeps
 /// a whole night on one line without wrapping at midnight.
-enum ClockMath {
+enum BodyClockMath {
     static func sinceNoon(_ unix: Int) -> Double {
         let c = Calendar.current.dateComponents([.hour, .minute, .second], from: Date(timeIntervalSince1970: TimeInterval(unix)))
         let m = Double((c.hour ?? 0) * 60 + (c.minute ?? 0)) + Double(c.second ?? 0) / 60 - 720
@@ -39,11 +39,6 @@ enum ClockMath {
     }
 
     static func mean(_ v: [Double]) -> Double? { v.isEmpty ? nil : v.reduce(0, +) / Double(v.count) }
-
-    static func sd(_ v: [Double]) -> Double? {
-        guard v.count >= 2, let m = mean(v) else { return nil }
-        return (v.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(v.count - 1)).squareRoot()
-    }
 }
 
 /// The two markers found in one night (minutes since noon), nil when that night had too little data.
@@ -66,8 +61,8 @@ enum Chronotype: String {
 
     /// Rough cut-offs on the low point: typical adults bottom out around 4–5 AM.
     static func from(lowPoint: Double) -> Chronotype {
-        if lowPoint < ClockMath.sinceNoon(hour: 3, minute: 45) { return .early }
-        if lowPoint > ClockMath.sinceNoon(hour: 5, minute: 15) { return .late }
+        if lowPoint < BodyClockMath.sinceNoon(hour: 3, minute: 45) { return .early }
+        if lowPoint > BodyClockMath.sinceNoon(hour: 5, minute: 15) { return .late }
         return .intermediate
     }
 
@@ -157,33 +152,33 @@ final class BodyClock: ObservableObject {
 
     private static func summarise(used: [NightClock], recent: [Night], social: [Night]) -> BodyClockResult {
         let cal = Calendar.current
-        let mids = recent.map { ClockMath.sinceNoon(($0.onset + $0.wake) / 2) }
+        let mids = recent.map { BodyClockMath.sinceNoon(($0.onset + $0.wake) / 2) }
         // weekend nights = the ones ending on Saturday or Sunday morning
         func isWeekend(_ n: Night) -> Bool { [1, 7].contains(cal.component(.weekday, from: n.date)) }
-        let weekdayMids = social.filter { !isWeekend($0) }.map { ClockMath.sinceNoon(($0.onset + $0.wake) / 2) }
-        let weekendMids = social.filter(isWeekend).map { ClockMath.sinceNoon(($0.onset + $0.wake) / 2) }
+        let weekdayMids = social.filter { !isWeekend($0) }.map { BodyClockMath.sinceNoon(($0.onset + $0.wake) / 2) }
+        let weekendMids = social.filter(isWeekend).map { BodyClockMath.sinceNoon(($0.onset + $0.wake) / 2) }
 
         let alarm = AlarmConfig.current
         var wake: Double?
         if alarm.enabled {
-            wake = ClockMath.sinceNoon(hour: alarm.hour, minute: alarm.minute)
+            wake = BodyClockMath.sinceNoon(hour: alarm.hour, minute: alarm.minute)
         } else {
-            let w = recent.filter { !isWeekend($0) }.map { ClockMath.sinceNoon($0.wake) }
-            wake = ClockMath.mean(w.isEmpty ? recent.map { ClockMath.sinceNoon($0.wake) } : w)
+            let w = recent.filter { !isWeekend($0) }.map { BodyClockMath.sinceNoon($0.wake) }
+            wake = BodyClockMath.mean(w.isEmpty ? recent.map { BodyClockMath.sinceNoon($0.wake) } : w)
         }
         let needs = recent.suffix(7).map(\.sleepNeedMin).filter { $0 > 0 }
 
         return BodyClockResult(
             nightsUsed: used.count,
-            lowPoint: ClockMath.mean(used.compactMap(\.lowPoint)),
-            hrLow: ClockMath.mean(used.compactMap(\.hrLow)),
-            tempPeak: ClockMath.mean(used.compactMap(\.tempPeak)),
-            midpoint: ClockMath.mean(mids),
+            lowPoint: BodyClockMath.mean(used.compactMap(\.lowPoint)),
+            hrLow: BodyClockMath.mean(used.compactMap(\.hrLow)),
+            tempPeak: BodyClockMath.mean(used.compactMap(\.tempPeak)),
+            midpoint: BodyClockMath.mean(mids),
             wake: wake,
             wakeIsAlarm: alarm.enabled,
-            sleepNeedMin: ClockMath.mean(needs) ?? 465,
-            weekdayMid: weekdayMids.count >= 2 ? ClockMath.mean(weekdayMids) : nil,
-            weekendMid: weekendMids.count >= 2 ? ClockMath.mean(weekendMids) : nil)
+            sleepNeedMin: BodyClockMath.mean(needs) ?? 465,
+            weekdayMid: weekdayMids.count >= 2 ? BodyClockMath.mean(weekdayMids) : nil,
+            weekendMid: weekendMids.count >= 2 ? BodyClockMath.mean(weekendMids) : nil)
     }
 
     /// Finds the smoothed heart-rate minimum and skin-temperature peak in one night's raw seconds.
@@ -203,8 +198,8 @@ final class BodyClock: ObservableObject {
         let lo = n.onset / 60 + 45, hi = n.wake / 60 - 15
         let hrLow = extreme(smoothed(hr), lo: lo, hi: hi, lowest: true)
         let tPeak = extreme(smoothed(temp), lo: lo, hi: hi, lowest: false)
-        return NightClock(hrLow: hrLow.map { ClockMath.sinceNoon($0 * 60) },
-                          tempPeak: tPeak.map { ClockMath.sinceNoon($0 * 60) })
+        return NightClock(hrLow: hrLow.map { BodyClockMath.sinceNoon($0 * 60) },
+                          tempPeak: tPeak.map { BodyClockMath.sinceNoon($0 * 60) })
     }
 
     /// 30-minute centred rolling mean over per-minute values (needs ≥ 15 minutes of data in each window).

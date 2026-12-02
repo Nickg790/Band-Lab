@@ -41,12 +41,6 @@ struct TrendsView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    NavigationLink {
-                        WeeklyReportView()
-                    } label: {
-                        ThisWeekCard(report: WeeklyReport.make(nights: engine.nights, checkIns: []))
-                    }
-                    .buttonStyle(.plain)
                     Picker("Range", selection: $range) {
                         Text("30 days").tag(30); Text("90 days").tag(90); Text("1 year").tag(365); Text("All").tag(3650)
                     }
@@ -65,7 +59,6 @@ struct TrendsView: View {
             }
             .navigationTitle("Trends")
         }
-        .onAppear { Reports.start() }
     }
 
     @ViewBuilder
