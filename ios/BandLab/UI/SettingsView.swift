@@ -22,6 +22,8 @@ struct SettingsView: View {
                     }
                     Button("Sync now") { link.syncNow() }
                     NavigationLink("Alarm") { AlarmView() }
+                    NavigationLink("Breathing, alerts & timer") { BandFeaturesView() }
+                    NavigationLink("Backup") { BackupView() }
                     NavigationLink("Pair a band") { PairingHelp() }
                     NavigationLink("Connection log") { LogView() }
                 }

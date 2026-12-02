@@ -18,6 +18,7 @@ struct TodayView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     StatusChip()
+                    AlertsStack()
                     dayPicker
                     HStack(spacing: 6) {
                         NavigationLink { SleepDetail(night: night, prior: prior) } label: {
@@ -37,6 +38,7 @@ struct TodayView: View {
 
                     if let n = night {
                         InsightCard(night: n)
+                        InsightsStack(night: n)
                         if let target = StrainScale.target(recovery: n.recovery), offset == 0 {
                             StrainTargetBar(strain: live?.strain ?? 0, target: target)
                         }

@@ -4,6 +4,19 @@ import Whoop5Protocol
 
 extension Notification.Name {
     static let bandSynced = Notification.Name("bandSynced")
+    /// Posted about every 10 s from the Bluetooth heartbeat — also while the app is in the background, as long as
+    /// the band is connected. Feature code that must run overnight/in the background hooks in here.
+    /// Posted on the Bluetooth queue (not the main thread).
+    static let bandTick = Notification.Name("bandTick")
+    /// A live band event (object: BandEvent). Only events happening now, not ones replayed from stored history.
+    static let bandEvent = Notification.Name("bandEvent")
+}
+
+/// A band event as it happens (e.g. 14 = DOUBLE_TAP, 57 = alarm rang, 3 = battery level).
+struct BandEvent {
+    let number: UInt8
+    let name: String
+    let date: Date
 }
 
 /// Everything Bluetooth: finding the band, bonding, overnight history sync, live heart rate.
@@ -70,7 +83,9 @@ final class BandLink: NSObject, ObservableObject {
     private var rrWindow: [Int] = []
     private var lastLiveSaved = 0
     private var pendingAlarm: (fire: Date, pattern: [UInt8])?
-    private var clockOffset = 0
+    /// Band clock minus phone clock, in seconds (band time = phone time + offset).
+    private(set) var clockOffset = 0
+    private var lastTickPost = Date.distantPast
     private var armedKey: String { get { UserDefaults.standard.string(forKey: "armedKey") ?? "" }
                                    set { UserDefaults.standard.set(newValue, forKey: "armedKey") } }
 
@@ -142,6 +157,22 @@ final class BandLink: NSObject, ObservableObject {
     }
 
     func noteFromGuard(_ s: String) { q.async { self.note(s) } }
+
+    /// Vibrate the band now with up to 8 waveform effects (buzz 47-50, alerts 15/16; a byte with the top bit set is a
+    /// pause of (value & 0x7F) × 10 ms), repeated `loops` times (1-6). Safe to call from any thread.
+    func buzz(effects: [UInt8], loops: UInt8 = 1) {
+        let e = Array((effects + [UInt8](repeating: 0, count: 8)).prefix(8))
+        q.async { if self.dataChannel { self.send(.runHaptics, [1] + e + [0, 0, max(1, min(6, loops))]) } }
+    }
+
+    /// Arm the band's alarm slot for `date` with `config`'s pattern (≥ 60 s ahead) — e.g. for rehearsals.
+    func armBandAlarm(at date: Date, config: AlarmConfig) { q.async { self.setAlarm(at: date, config: config) } }
+
+    /// Ring the armed band alarm right now (RUN_ALARM).
+    func ringBandAlarmNow() { q.async { self.send(.runAlarm, [2, Self.alarmSlot]) } }
+
+    /// Ask for fresh history now (respects an in-progress sync).
+    func requestSync() { q.async { self.startSync(force: true) } }
 
     /// Stop the band vibrating right now (no re-arming: used while a morning is in progress).
     func stopBuzz() { q.async { if self.dataChannel { self.send(.stopHaptics, [1]) } } }
@@ -320,6 +351,10 @@ final class BandLink: NSObject, ObservableObject {
     /// Called on every heart-rate notification (≈1/s, also in the background): watchdogs and periodic sync.
     private func tick() {
         WakeGuard.shared.tick(link: self)
+        if Date().timeIntervalSince(lastTickPost) >= 10 {
+            lastTickPost = Date()
+            NotificationCenter.default.post(name: .bandTick, object: nil)
+        }
         if syncing {
             let idle = Date().timeIntervalSince(lastHistoryFrame)
             if recordsThisSync == 0 && Date().timeIntervalSince(syncStarted) > 25 { finishSync(complete: false) }
@@ -358,6 +393,10 @@ final class BandLink: NSObject, ObservableObject {
             Store.shared.saveEvent(unix: e.unix, name: e.name)
             // A double-tap happening now (not one replayed from stored history) pauses the wake-up buzz.
             let bandNow = Int(Date().timeIntervalSince1970) + clockOffset
+            if abs(Int(e.unix) - bandNow) < 60 {
+                NotificationCenter.default.post(name: .bandEvent, object: BandEvent(
+                    number: e.number, name: e.name, date: Date(timeIntervalSince1970: TimeInterval(Int(e.unix) - clockOffset))))
+            }
             if e.number == 14 && abs(Int(e.unix) - bandNow) < 60 { WakeGuard.shared.doubleTap() }
             if e.name.contains("ALARM_EXECUTED") || e.number == 57 {
                 note("alarm rang")
