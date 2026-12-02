@@ -13,7 +13,7 @@ struct BackupView: View {
                 LabeledContent("Folder", value: backup.folderName ?? "Not chosen")
                 Button(backup.folderName == nil ? "Choose folder" : "Change folder") { picking = true }
             } header: { Text("Destination") } footer: {
-                Text("Pick a folder in iCloud Drive or OneDrive (or any Files location). Its cloud app syncs the backups to your PC automatically.")
+                Text("Tap Choose folder → Browse → OneDrive (needs the OneDrive app signed in) or iCloud Drive, then make a folder named Band Lab and pick it. OneDrive copies it to your PC automatically. If your cloud storage is full, choose On My iPhone instead — the backup then stays on the phone (still safe if the app breaks), and you can move it later.")
             }
 
             Section {
@@ -40,7 +40,7 @@ struct BackupView: View {
                     }
                 }
             } header: { Text("Status") } footer: {
-                Text("Once a day Band Lab saves bandlab-YYYY-MM-DD.sqlite (the whole database) and nights.csv (one row per night, for spreadsheets). The newest \(CloudBackup.keepCopies) copies are kept, older ones are deleted. Backups run when the app opens or in the background while the band is connected.")
+                Text("Once a day Band Lab saves bandlab-YYYY-MM-DD.sqlite (the whole database) and nights.csv (one row per night, for spreadsheets). Only the newest \(CloudBackup.keepCopies) copies are kept (each one contains all your history), so it uses at most about 150 MB. If saving fails, for example the cloud is full, you'll see the reason here. Backups run when the app opens or in the background while the band is connected.")
             }
         }
         .navigationTitle("Backup")

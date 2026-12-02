@@ -8,7 +8,8 @@ import UIKit
 /// app comes to the foreground) it writes:
 ///  - `bandlab-YYYY-MM-DD.sqlite`: a consistent copy of the whole database (`Store.backup(to:)`, `VACUUM INTO`);
 ///  - `nights.csv`: one row per night/nap with every numeric field, for spreadsheets.
-/// The newest 14 database copies are kept, older ones are deleted.
+/// The newest 3 database copies are kept, older ones are deleted (each copy already holds all history, so 3 is plenty
+/// and keeps the folder small: roughly 50 MB per copy at most).
 final class CloudBackup: ObservableObject {
     static let shared = CloudBackup()
 
@@ -20,7 +21,7 @@ final class CloudBackup: ObservableObject {
     @Published private(set) var accessLost = false
     @Published private(set) var running = false
 
-    static let keepCopies = 14
+    static let keepCopies = 3
     private static let interval: TimeInterval = 86_400
     private static let retryAfter: TimeInterval = 3600      // after a failed automatic attempt
 
