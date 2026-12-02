@@ -25,9 +25,48 @@ struct Night: Codable, Identifiable, Equatable {
     var activeMin: Double? = nil   // minutes at 60 %+ of heart-rate reserve (zones 2-5)
     var isNap: Bool? = nil         // daytime sleep under 3 h: shown as a nap, never starts a new day
 
+    // Sleep stages: an ESTIMATE from heart rate, HRV and movement (Engine/SleepStages.swift). The stage shares of
+    // the asleep epochs are applied to asleepMin, so light + deep + REM = asleepMin and awake = inBed - asleep.
+    var lightMin: Double? = nil
+    var deepMin: Double? = nil
+    var remMin: Double? = nil
+    var awakeMin: Double? = nil
+    var restorativePct: Double? = nil   // (deep + REM) / asleep, 0-100
+    var hypnoStart: Int? = nil          // unix s of the first hypnogram epoch (band-detected onset)
+    var hypnogram: [UInt8]? = nil       // run-length pairs: stage (0 awake, 1 light, 2 deep, 3 REM), 30-s epochs
+
+    // Early-warning signs vs the previous 30 nights (Engine/Insights.swift): how many of skin temp >= +0.5 °C,
+    // resting HR >= +3 bpm, respiratory rate >= +1 /min. Not a diagnosis.
+    var illnessSigns: Int? = nil
+    // Overnight blood-oxygen readings (~30 s every ~20 min asleep) and how many dipped (< 90 % or >= 3 points
+    // below the night's median). Informational only.
+    var spo2Readings: Int? = nil
+    var spo2Dips: Int? = nil
+
+    /// Automatically detected workouts in this cycle (sleep onset to the next sleep onset).
+    var workouts: [Workout]? = nil
+
     var efficiency: Double? { inBedMin > 0 ? min(100, asleepMin / inBedMin * 100) : nil }
 
     var date: Date { Date(timeIntervalSince1970: TimeInterval(wake)) }
+}
+
+/// An automatically detected workout: >= 10 min where >= 70 % of minutes are at >= 50 % of heart-rate reserve.
+struct Workout: Codable, Identifiable, Equatable {
+    var id: Int { start }
+    var start: Int                 // unix s (start of the first minute)
+    var end: Int                   // unix s (end of the last minute)
+    var strain: Double             // 0-21, same formula as day strain, over this period only
+    var calories: Double?
+    var avgHR: Double
+    var maxHR: Double
+    var zoneMinutes: [Double]      // zones 0-5, like the day's zones
+    var steps: Int?
+    var kind: String               // "Walk", "Run" or "Activity" (a guess from step rate and heart rate)
+
+    var durationMin: Double { Double(end - start) / 60 }
+    var startDate: Date { Date(timeIntervalSince1970: TimeInterval(start)) }
+    var icon: String { kind == "Walk" ? "figure.walk" : kind == "Run" ? "figure.run" : "figure.mixed.cardio" }
 }
 
 /// Morning check-in: how you feel plus a few journal questions. Trains our own recovery score.
