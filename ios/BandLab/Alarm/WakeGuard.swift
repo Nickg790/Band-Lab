@@ -187,6 +187,11 @@ final class WakeGuard: ObservableObject {
             return
         }
         if isRinging || watching { deferredFire = fire; return }
+        if case let .waiting(existing) = current, existing != fire,
+           existing.timeIntervalSinceNow < 10 * 60, existing.timeIntervalSinceNow > -45 * 60 {
+            deferredFire = fire              // today's alarm is imminent: keep it, arm the later one afterwards
+            return
+        }
         current = .waiting(fire)
         morningStart = nil
         publish { self.phase = .waiting(fire); self.stepsSinceAlarm = 0; self.smartWakeNote = nil; self.emergencyUnlockAt = nil }
@@ -722,6 +727,7 @@ final class WakeGuard: ObservableObject {
                 }
                 self.cancelAllPhoneAlarms()
                 var ids: [String] = []
+                var lastError: String?
                 for minutes in offsets {
                     let at = fire.addingTimeInterval(TimeInterval(minutes * 60))
                     guard at > Date().addingTimeInterval(5) else { continue }
@@ -731,12 +737,28 @@ final class WakeGuard: ObservableObject {
                     let attributes = AlarmAttributes<WakeMetadata>(presentation: AlarmPresentation(alert: alert), tintColor: .red)
                     let id = UUID()
                     let config = AlarmManager.AlarmConfiguration<WakeMetadata>.alarm(schedule: .fixed(at), attributes: attributes)
-                    if (try? await manager.schedule(id: id, configuration: config)) != nil { ids.append(id.uuidString) }
+                    do {
+                        _ = try await manager.schedule(id: id, configuration: config)
+                        ids.append(id.uuidString)
+                    } catch {
+                        lastError = error.localizedDescription
+                    }
                 }
                 self.backupIDs = ids
-                let n = ids.count
+                // Trust what iOS actually holds, not what we asked for.
+                let held = (try? manager.alarms)?.count ?? ids.count
+                let n = min(ids.count, held)
                 let list = "+" + offsets.map(String.init).joined(separator: ", +") + " min"
-                self.publish { self.phoneBackupNote = "\(n) iPhone backup alarm\(n == 1 ? "" : "s") set (\(list)) ✓" }
+                self.publish {
+                    if n == 0 {
+                        self.phoneBackupNote = "⚠️ iOS didn't accept the iPhone backup alarms" + (lastError.map { " (\($0))" } ?? "")
+                    } else if n < offsets.count {
+                        self.phoneBackupNote = "⚠️ only \(n) of \(offsets.count) iPhone backup alarms set"
+                    } else {
+                        self.phoneBackupNote = "\(n) iPhone backup alarms set (\(list)) ✓"
+                    }
+                }
+                BandLink.shared.noteFromGuard("iPhone backups: \(n) set for \(Self.hhmm.string(from: fire))" + (lastError.map { ", error: \($0)" } ?? ""))
                 if forRehearsal { self.updateReport { $0.backupsScheduled = n; $0.backupsNote = list } }
             }
             return
@@ -766,4 +788,24 @@ final class WakeGuard: ObservableObject {
         backupIDs = []
     }
     #endif
+}
+
+extension WakeGuard {
+    /// The iPhone alarms iOS currently holds for Band Lab, as readable times (empty when none or unavailable).
+    func heldPhoneAlarms() async -> [String] {
+        #if canImport(AlarmKit)
+        if #available(iOS 26.0, *) {
+            guard let all = try? AlarmManager.shared.alarms else { return [] }
+            let f = DateFormatter(); f.dateFormat = "EEE HH:mm"
+            return all.compactMap { a -> (Date, String)? in
+                if case let .fixed(d)? = a.schedule { return (d, f.string(from: d)) }
+                return nil
+            }.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        #endif
+        return []
+    }
+
+    /// What the wake-up system is waiting for right now.
+    var waitingFor: Date? { if case let .waiting(at) = phase { return at } else { return nil } }
 }

@@ -144,7 +144,9 @@ struct AlarmConfig: Codable, Equatable {
     }
 
     /// Pattern repeats needed to fill the whole ringing time.
-    var patternLoops: UInt8 { UInt8(max(7, min(250, Int((Double(durationSeconds) / max(0.5, patternSeconds)).rounded(.up))))) }
+    /// The band refuses larger repeat counts ("invalid loop count", seen 3 Dec 2026) and keeps ringing for the
+    /// set duration anyway, so always use the official app's value.
+    var patternLoops: UInt8 { 7 }
 
     /// Alarm pattern block: effects[8], effect loops u16 (0), pattern loops u8, duration in seconds u8.
     func alarmPattern(loops: UInt8? = nil) -> [UInt8] {

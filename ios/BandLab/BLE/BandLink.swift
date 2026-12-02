@@ -197,6 +197,14 @@ final class BandLink: NSObject, ObservableObject {
 
     private func applyAlarm(_ a: AlarmConfig, force: Bool) {
         guard dataChannel else { publish { self.alarmNote = "Will be set on the band when it connects" }; return }
+        // LOCK: from 10 minutes before an alarm until its morning is over (45 min after), nothing may re-arm or
+        // move it. (Bug 3 Dec 2026: a sync at 06:59:15 rolled the alarm over to "tomorrow 07:00", which replaced
+        // today's armed band alarm and cancelled today's iPhone backups 45 s before they were due.)
+        if let current = a.nextFire(after: Date().addingTimeInterval(-45 * 60)),
+           current.timeIntervalSinceNow < 10 * 60, current.timeIntervalSinceNow > -45 * 60 {
+            note("alarm: \(Self.dayTime.string(from: current)) is imminent or in progress — not touching it")
+            return
+        }
         guard let fire = a.nextFire(after: Date().addingTimeInterval(60)) else {
             send(.disableAlarm, [2, 0xFF])
             armedKey = ""

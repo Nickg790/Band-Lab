@@ -27,6 +27,7 @@ struct AlarmView: View {
 
     var body: some View {
         Form {
+            Section { NavigationLink { AlarmCheckView() } label: { Label("Alarm check — see exactly what's armed", systemImage: "checklist.checked") } }
             // 1. Alarm: on, time, days
             Section {
                 Toggle("Band alarm", isOn: $alarm.enabled).font(.headline)
@@ -602,6 +603,54 @@ struct EmergencyOff: View {
             HoldToTurnOff(seconds: WakeGuard.emergencyHoldSeconds) { wake.turnOffThisMorning() }
         } else {
             HoldToTurnOff(seconds: 5, label: "Hold 5 s to skip the next morning") { wake.turnOffThisMorning() }
+        }
+    }
+}
+
+/// Alarm check: what is really armed right now — read back from the band and from iOS.
+struct AlarmCheckView: View {
+    @EnvironmentObject var link: BandLink
+    @ObservedObject private var wake = WakeGuard.shared
+    @State private var phoneAlarms: [String] = []
+
+    var body: some View {
+        List {
+            Section("Band") {
+                Label(link.dataChannel ? "Connected" : "Not connected", systemImage: link.dataChannel ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                    .foregroundStyle(link.dataChannel ? Theme.green : Theme.red)
+                Label(link.alarmNote.isEmpty ? "No answer from the band yet" : link.alarmNote,
+                      systemImage: link.alarmNote.contains("✓") ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(link.alarmNote.contains("✓") ? Theme.green : Theme.yellow)
+                if let b = link.battery { Text("Battery \(b)%").foregroundStyle(b >= 25 ? Theme.green : Theme.red) }
+            }
+            Section("Wake-up system") {
+                if let at = wake.waitingFor {
+                    Label("Waiting for " + at.formatted(.dateTime.weekday(.abbreviated).hour().minute()), systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(Theme.green)
+                } else {
+                    Label("Not waiting for an alarm", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.yellow)
+                }
+            }
+            Section("iPhone backup alarms held by iOS") {
+                if phoneAlarms.isEmpty {
+                    Label("None", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.yellow)
+                } else {
+                    ForEach(phoneAlarms, id: \.self) { Label($0, systemImage: "alarm.fill").foregroundStyle(Theme.green) }
+                }
+                if !wake.phoneBackupNote.isEmpty { Text(wake.phoneBackupNote).font(.footnote) }
+            }
+            Section {
+                Button("Re-arm everything now") { link.armAlarm(force: true) }
+            } footer: {
+                Text("Check this before bed. Everything should be green: band armed for your time, the wake-up system waiting for it, and the iPhone backup alarms listed a few minutes after it.")
+            }
+        }
+        .navigationTitle("Alarm check")
+        .task {
+            while !Task.isCancelled {
+                phoneAlarms = await wake.heldPhoneAlarms()
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
         }
     }
 }
