@@ -1,17 +1,16 @@
-"""Sleep-stage estimate (awake / light / deep / REM per 30-s epoch), its calibration and a before/after check.
+"""Sleep-stage estimate (awake / light / deep / REM per 30-s epoch): twin of the app, calibration, before/after check.
 
-There is no night with both raw band data and WHOOP stage labels, so this is NOT a trained classifier. It is a
-hand-designed, interpretable model built from band signals plus a model of normal sleep architecture:
-
-  * band signals (HRV, heart rate, heart-rate irregularity) give each epoch a deep score and a REM score;
-  * a ~90-min sleep-cycle model anchored at sleep onset adds priors: deep early in each cycle and mostly in the first
-    third of the night, REM at the end of each cycle, more and longer later in the night;
-  * a Viterbi decoder picks the stage sequence that best fits those scores with a penalty per stage switch and
-    minimum bout lengths (deep and REM >= 5 min), so stages come in plausible blocks instead of 30-s flicker;
-  * each night's deep / REM share is then pulled toward this person's long-term WHOOP averages when it is extreme.
-
-Only the two score thresholds (and the awake heart-rate surge) are calibrated, so that averaged over the available
-band nights the stage shares of asleep time match the long-term WHOOP averages (`whoop_cycles`).
+Two steps, so the per-epoch source can be swapped:
+  1. probability source, per epoch [wake, light, deep, REM]:
+     * primary: the lab-trained tree model (lab/psg_train.py, bundled as ios/BandLab/Resources/stage_model.json);
+     * fallback: an interpretable heuristic from band HRV / heart rate (only its thresholds and the awake heart-rate
+       surge are calibrated, so its pooled stage shares match the long-term WHOOP averages in `whoop_cycles`).
+  2. structure on top: out of bed = awake; a ~90-min sleep-cycle model anchored at sleep onset (deep early in each
+     cycle and in the first third of the night, REM at the end of each cycle, more and longer later, none / little
+     in the first hour) - a LIGHT prior for the model (then its own Viterbi), full weight for the heuristic (then a
+     duration-aware Viterbi); bout clean-up (deep / REM >= 5 min, light gaps < 3 min merged); and each night's deep /
+     REM share pulled toward the person's usual WHOOP split when it is extreme.
+No night has both band data and WHOOP / lab stage labels, so per-epoch accuracy on this band is unknown.
 
 The iPhone twin is `ios/BandLab/Engine/SleepStages.swift`; keep the two in step (method notes: lab/SLEEP_STAGES.md).
 The previous version (v1: per-epoch thresholds + majority-vote smoothing) is kept below for the before/after print.
