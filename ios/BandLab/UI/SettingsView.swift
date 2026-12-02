@@ -16,6 +16,7 @@ struct SettingsView: View {
                 Section("Band") {
                     LabeledContent("Status", value: link.status.rawValue)
                     LabeledContent("Data channel", value: link.dataChannel ? "Open" : "Closed")
+                    BatteryRow()
                     if link.historyLocked {
                         Text("The band is not releasing stored data (WHOOP token lock). Keep the app connected overnight: it records live heart rate and beat-to-beat data instead.")
                             .font(.footnote).foregroundStyle(.orange)
@@ -173,5 +174,18 @@ enum WhoopImport {
         if !field.isEmpty || !row.isEmpty { row.append(field); rows.append(row) }
         if var first = rows.first?.first, first.hasPrefix("\u{FEFF}") { first.removeFirst(); rows[0][0] = first }
         return rows
+    }
+}
+
+/// Band battery with the learned drain rate: level, time left, and when it runs out.
+struct BatteryRow: View {
+    @ObservedObject private var watch = BatteryWatch.shared
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Battery")
+            Text(watch.summary).font(.footnote).foregroundStyle(.secondary)
+            Text("You get a reminder during the day if it won't last through the night and your alarm.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
     }
 }

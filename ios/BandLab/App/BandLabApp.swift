@@ -14,6 +14,7 @@ struct BandLabApp: App {
         BandAlerts.shared.start()
         WidgetBridge.shared.start()
         CloudBackup.shared.start()
+        BatteryWatch.shared.start()
         WeeklyReportNotifier.refresh()
     }
 

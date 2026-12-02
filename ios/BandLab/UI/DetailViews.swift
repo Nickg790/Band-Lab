@@ -205,6 +205,15 @@ struct SleepDetail: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                if let checked = n.rhythmCheckedMin {
+                    let irr = n.irregularMin ?? 0
+                    Section("Heart rhythm") {
+                        Row(name: "Checked while asleep", value: hours(checked))
+                        Row(name: "Irregular rhythm", value: irr >= 1 ? String(format: "%.0f min", irr) : "None found",
+                            color: irr >= 1 ? Theme.yellow : Theme.green)
+                        Text(Rhythm.note).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 if let readings = n.spo2Readings {
                     let dips = n.spo2Dips ?? 0
                     Section("Breathing dips") {

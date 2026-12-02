@@ -38,6 +38,10 @@ struct InsightsStack: View {
                 }
                 .buttonStyle(.plain)
             }
+            if let irr = night.irregularMin, irr >= 1 {
+                NavigationLink { SleepDetail(night: night, prior: prior) } label: { rhythmLine(irr) }
+                    .buttonStyle(.plain)
+            }
             if let dips = night.spo2Dips, dips > 0 {
                 NavigationLink { SleepDetail(night: night, prior: prior) } label: { dipsLine(dips) }
                     .buttonStyle(.plain)
@@ -67,6 +71,18 @@ struct InsightsStack: View {
         .padding(14)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(color.opacity(0.6), lineWidth: 1))
+    }
+
+    private func rhythmLine(_ minutes: Double) -> some View {
+        let nights = engine.nights.suffix(7).filter { ($0.irregularMin ?? 0) >= 1 }.count
+        return HStack(spacing: 10) {
+            Image(systemName: "waveform.path.ecg").foregroundStyle(Theme.yellow)
+            Text(String(format: "%.0f min of irregular heart rhythm while asleep", minutes))
+            Text(nights > 1 ? "· \(nights) of last 7 nights" : "· heads-up").foregroundStyle(.secondary)
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+        }
+        .font(.subheadline)
     }
 
     private func dipsLine(_ dips: Int) -> some View {

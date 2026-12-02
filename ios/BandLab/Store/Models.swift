@@ -42,6 +42,10 @@ struct Night: Codable, Identifiable, Equatable {
     // below the night's median). Informational only.
     var spo2Readings: Int? = nil
     var spo2Dips: Int? = nil
+    // Irregular-rhythm screen (Engine/Rhythm.swift): minutes checked while asleep and still, and minutes of sustained
+    // irregular rhythm. A heads-up only, not a diagnosis.
+    var rhythmCheckedMin: Double? = nil
+    var irregularMin: Double? = nil
 
     /// Automatically detected workouts in this cycle (sleep onset to the next sleep onset).
     var workouts: [Workout]? = nil

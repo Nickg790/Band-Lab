@@ -139,6 +139,10 @@ final class Engine: ObservableObject {
                 night.hypnoStart = st.start
                 night.hypnogram = SleepStages.encode(st.stages)
             }
+            if let r = Rhythm.check(inside) {
+                night.rhythmCheckedMin = r.checkedMin
+                night.irregularMin = r.irregularMin
+            }
             if let d = BreathingDips.count(spo2Windows) {
                 night.spo2Readings = d.readings
                 night.spo2Dips = d.dips
