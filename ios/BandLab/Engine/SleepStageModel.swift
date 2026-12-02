@@ -8,7 +8,7 @@ enum SleepStageModel {
     private struct Model: Decodable {
         let features: [String]
         let baseline: [Double]
-        let trees: [[[[Node]]]]          // [iteration][class][node]
+        let trees: [[[Node]]]            // [iteration][class][node]
         let windows: [Int]
         let viterbi_stay: Double
     }
