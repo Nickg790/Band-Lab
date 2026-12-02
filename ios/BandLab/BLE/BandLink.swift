@@ -34,6 +34,7 @@ final class BandLink: NSObject, ObservableObject {
     @Published private(set) var dataChannel = false
     @Published private(set) var historyLocked = UserDefaults.standard.bool(forKey: "historyLocked")
     @Published private(set) var log: [String] = []
+    @Published private(set) var alarmNote = ""
 
     static let whoopService = CBUUID(string: "FD4B0001-CCE1-4033-93CE-002D5875F58A")
     static let toBandChar = CBUUID(string: "FD4B0002-CCE1-4033-93CE-002D5875F58A")
@@ -47,6 +48,7 @@ final class BandLink: NSObject, ObservableObject {
 
     private enum Cmd: UInt8 {
         case toggleRealtimeHR = 3, abortHistory = 20, sendHistory = 22, historyResult = 23, getDataRange = 34,
+             setAlarm = 66, getAlarm = 67, runAlarm = 68, disableAlarm = 69, runHaptics = 79, stopHaptics = 122,
              getHello = 145
     }
 
@@ -67,6 +69,9 @@ final class BandLink: NSObject, ObservableObject {
     private var liveWanted = false
     private var rrWindow: [Int] = []
     private var lastLiveSaved = 0
+    private var pendingAlarm: (fire: Date, pattern: [UInt8])?
+    private var armedKey: String { get { UserDefaults.standard.string(forKey: "armedKey") ?? "" }
+                                   set { UserDefaults.standard.set(newValue, forKey: "armedKey") } }
 
     private var savedBandID: UUID? {
         get { UserDefaults.standard.string(forKey: "bandID").flatMap(UUID.init(uuidString:)) }
@@ -89,6 +94,70 @@ final class BandLink: NSObject, ObservableObject {
         q.async {
             self.liveWanted = on
             if self.dataChannel { self.send(.toggleRealtimeHR, [on ? 1 : 0]) }
+        }
+    }
+
+    // MARK: alarm
+
+    /// Arms the band for the next occurrence of the saved alarm (or turns it off).
+    func armAlarm(force: Bool = false) { q.async { self.applyAlarm(AlarmConfig.current, force: force) } }
+
+    /// Rings the band ~3 s from now with this pattern, then re-arms the real alarm.
+    func testAlarm(_ a: AlarmConfig) {
+        q.async {
+            guard self.dataChannel else { self.publish { self.alarmNote = "Band not connected" }; return }
+            self.setAlarm(at: Date().addingTimeInterval(3), pattern: a.patternBytes)
+            self.publish { self.alarmNote = "Test: the band should vibrate in a few seconds…" }
+            self.q.asyncAfter(deadline: .now() + Double(a.durationSeconds) + 8) { self.applyAlarm(AlarmConfig.current, force: true) }
+        }
+    }
+
+    func stopVibration() {
+        q.async {
+            self.send(.stopHaptics, [1])
+            self.q.asyncAfter(deadline: .now() + 1) { self.applyAlarm(AlarmConfig.current, force: true) }
+        }
+    }
+
+    /// One of the band's built-in vibration presets (quick check that haptics work).
+    func buzzPreset() { q.async { self.send(.runHaptics, [2, 2, 0, 0, 0]) } }
+
+    private func applyAlarm(_ a: AlarmConfig, force: Bool) {
+        guard dataChannel else { publish { self.alarmNote = "Will be set on the band when it connects" }; return }
+        guard let fire = a.nextFire() else {
+            send(.disableAlarm, [1, 0xFF])
+            armedKey = ""
+            publish { self.alarmNote = "Alarm off" }
+            return
+        }
+        let key = "\(Int(fire.timeIntervalSince1970))-\(a.patternBytes)"
+        if !force && key == armedKey { return }
+        armedKey = key
+        setAlarm(at: fire, pattern: a.patternBytes)
+        let when = Self.dayTime.string(from: fire)
+        publish { self.alarmNote = "Setting the band alarm for \(when)…" }
+    }
+
+    private func setAlarm(at fire: Date, pattern: [UInt8]) {
+        pendingAlarm = (fire, pattern)
+        let t = UInt32(fire.timeIntervalSince1970)
+        let time: [UInt8] = [UInt8(t & 0xFF), UInt8(t >> 8 & 0xFF), UInt8(t >> 16 & 0xFF), UInt8(t >> 24)]
+        send(.setAlarm, [4, 1] + time + [0, 0] + pattern)      // revision 4: custom vibration pattern
+    }
+
+    private func alarmReply(_ c: CommandResponse) {
+        note("alarm cmd \(c.command) result \(c.result) body \(c.body.map { String(format: "%02x", $0) }.joined())")
+        guard c.command == Cmd.setAlarm.rawValue, c.result != 2, let p = pendingAlarm else { return }
+        let when = Self.dayTime.string(from: p.fire)
+        if c.result == 1 {
+            publish { self.alarmNote = "Set on the band for \(when) ✓" }
+            pendingAlarm = nil
+        } else {
+            // Custom pattern refused: fall back to the basic alarm with the band's default vibration.
+            let t = UInt32(p.fire.timeIntervalSince1970)
+            send(.setAlarm, [1, UInt8(t & 0xFF), UInt8(t >> 8 & 0xFF), UInt8(t >> 16 & 0xFF), UInt8(t >> 24), 0, 0])
+            pendingAlarm = nil
+            publish { self.alarmNote = "Set for \(when) with the band's default vibration (custom pattern not accepted)" }
         }
     }
 
@@ -187,6 +256,7 @@ final class BandLink: NSObject, ObservableObject {
         }
         note("history: \(n) records")
         NotificationCenter.default.post(name: .bandSynced, object: nil)
+        applyAlarm(AlarmConfig.current, force: false)
     }
 
     /// Called on every heart-rate notification (≈1/s, also in the background): watchdogs and periodic sync.
@@ -227,8 +297,13 @@ final class BandLink: NSObject, ObservableObject {
             onLive(hr: Int(r.heartRate), rr: r.rrMs, unix: Int(r.unix), source: "band")
         case let .event(e):
             Store.shared.saveEvent(unix: e.unix, name: e.name)
+            if e.name.contains("ALARM_EXECUTED") {
+                note("alarm rang")
+                q.asyncAfter(deadline: .now() + 90) { self.applyAlarm(AlarmConfig.current, force: true) }
+            }
             if let b = e.battery { publish { self.battery = Int(b.socPercent.rounded()) } }
         case let .commandResponse(c):
+            if [66, 67, 68, 69, 79, 122].contains(c.command) { alarmReply(c) }
             if let r = c.dataRange, let behind = r.pagesBehind {
                 let hours = Double(behind) / 245
                 publish { self.syncNote = String(format: "%.1f h of new data on the band", hours) }
@@ -245,7 +320,9 @@ final class BandLink: NSObject, ObservableObject {
         rrWindow = Array((rrWindow + rr.filter { (300...2000).contains($0) }).suffix(61))
         let rmssd = Whoop5Experimental.rmssdMs(rrWindow)
         publish { self.liveHR = hr; if !rr.isEmpty { self.liveRR = rr }; self.liveRMSSD = rmssd ?? self.liveRMSSD }
-        if unix != lastLiveSaved {
+        // The band's own history already holds every second while the data channel works, so live seconds are
+        // only stored when that is not available (no bond yet, or the WHOOP token lock).
+        if unix != lastLiveSaved && (!dataChannel || historyLocked) {
             lastLiveSaved = unix
             Store.shared.saveLive(unix: unix, hr: hr, rr: rr, source: source)
         }
@@ -378,6 +455,7 @@ extension BandLink: CBPeripheralDelegate {
             publish { self.dataChannel = true }
             setStatus(.connected)
             if liveWanted { send(.toggleRealtimeHR, [1]) }
+            applyAlarm(AlarmConfig.current, force: true)
             q.asyncAfter(deadline: .now() + 1) { self.startSync(force: true) }
         }
     }

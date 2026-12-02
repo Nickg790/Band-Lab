@@ -19,6 +19,11 @@ struct Night: Codable, Identifiable, Equatable {
     var dayStrain: Double?         // 0-21, the cycle that starts at this night's onset
     var calories: Double?          // kcal for the cycle
     var source: String             // "band" (full history) or "hr" (standard heart-rate stream only)
+    var steps: Int? = nil
+    var avgHR: Double? = nil       // cycle average heart rate
+    var maxHR: Double? = nil       // cycle peak (1-minute) heart rate
+
+    var efficiency: Double? { inBedMin > 0 ? min(100, asleepMin / inBedMin * 100) : nil }
 
     var date: Date { Date(timeIntervalSince1970: TimeInterval(wake)) }
 }
@@ -85,7 +90,7 @@ struct Profile: Codable, Equatable {
 
 enum Settings {
     static var rawRetentionDays: Int {
-        get { let v = UserDefaults.standard.integer(forKey: "rawDays"); return v == 0 ? 30 : v }
-        set { UserDefaults.standard.set(newValue, forKey: "rawDays") }
+        get { let v = UserDefaults.standard.integer(forKey: "rawDays2"); return v == 0 ? 14 : v }
+        set { UserDefaults.standard.set(newValue, forKey: "rawDays2") }
     }
 }

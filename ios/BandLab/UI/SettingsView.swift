@@ -21,6 +21,7 @@ struct SettingsView: View {
                             .font(.footnote).foregroundStyle(.orange)
                     }
                     Button("Sync now") { link.syncNow() }
+                    NavigationLink("Alarm") { AlarmView() }
                     NavigationLink("Pair a band") { PairingHelp() }
                     NavigationLink("Connection log") { LogView() }
                 }
@@ -33,13 +34,18 @@ struct SettingsView: View {
                 }
                 .onChange(of: profile) { _, p in Profile.current = p }
                 Section {
-                    Stepper("Keep raw data \(rawDays) days", value: $rawDays, in: 7...120, step: 7)
+                    Stepper("Keep raw data \(rawDays) days", value: $rawDays, in: 3...60, step: 1)
                         .onChange(of: rawDays) { _, d in Settings.rawRetentionDays = d }
                     LabeledContent("On this phone", value: ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
-                    Button("Free up space now") { size = Store.shared.prune(keepDays: rawDays) }
+                    Button("Free up space now") {
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            let after = Store.shared.prune(keepDays: rawDays)
+                            DispatchQueue.main.async { size = after }
+                        }
+                    }
                     ShareLink("Export database", item: Store.shared.url)
                 } header: { Text("Storage") } footer: {
-                    Text("Nightly summaries are kept forever (a few KB per day). Raw second-by-second data older than this is removed from the phone.")
+                    Text("Raw second-by-second data is stored compressed (about 3 MB a day) and removed after this many days. Nightly results, trends and check-ins are kept forever (a few KB a day).")
                 }
                 Section {
                     Button("Import WHOOP export (physiological_cycles.csv)") { importing = true }

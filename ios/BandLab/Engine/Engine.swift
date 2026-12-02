@@ -88,6 +88,7 @@ final class Engine: ObservableObject {
             let onset = onsetBand - Self.onsetLagS
             let next = i + 1 < groups.count ? Int(groups[i + 1].first!.onsetUnix) - Self.onsetLagS : (times.last ?? wake)
             let cycle = slice(onset, next)
+            let mins = Self.perMinuteHR(cycle)
             out.append(Night(
                 onset: onset, wake: wake, inBedMin: Double(inBedS) / 60, asleepMin: Double(inBedS) * 0.95 / 60,
                 hrv: Self.median(rmssds), rhr: hrMeans.min().map { $0 + Self.rhrOffset },
@@ -95,7 +96,9 @@ final class Engine: ObservableObject {
                 skinTempDev: nil, spo2: spo2.isEmpty ? nil : spo2.reduce(0, +) / Double(spo2.count),
                 sleepNeedMin: 0, sleepPerformance: 0, recovery: nil,
                 dayStrain: Self.dayStrain(cycle), calories: Self.calories(cycle, from: onset, to: next),
-                source: "band"))
+                source: "band", steps: Self.steps(cycle),
+                avgHR: mins.isEmpty ? nil : mins.values.reduce(0, +) / Double(mins.count),
+                maxHR: mins.values.max()))
         }
         return out
     }
@@ -169,6 +172,32 @@ final class Engine: ObservableObject {
             kcal += max(0, active - restPerMin)
         }
         return kcal
+    }
+
+    /// Steps from the band's step counter: sum of forward increments (resets and jumps ignored).
+    static func steps(_ rows: ArraySlice<(RecordHeader, R18)>) -> Int? {
+        var total = 0, prev: Int? = nil
+        for (_, r) in rows {
+            let c = Int(r.stepCounter)
+            if let p = prev, c > p, c - p < 400 { total += c - p }
+            prev = c
+        }
+        return rows.isEmpty ? nil : total
+    }
+
+    /// Per-minute heart rate between two times, for detail charts (band history, else live seconds).
+    static func minuteSeries(from: Int, to: Int) -> [(date: Date, hr: Double)] {
+        let rows = load(from: from, to: to)
+        var minutes = perMinuteHR(rows[...])
+        if minutes.isEmpty {
+            var sums: [Int: (Int, Int)] = [:]
+            for s in Store.shared.liveHR(from: from, to: to) where (25...230).contains(s.hr) {
+                let m = s.unix / 60, v = sums[m] ?? (0, 0)
+                sums[m] = (v.0 + s.hr, v.1 + 1)
+            }
+            minutes = sums.mapValues { Double($0.0) / Double($0.1) }
+        }
+        return minutes.sorted { $0.key < $1.key }.map { (Date(timeIntervalSince1970: TimeInterval($0.key * 60)), $0.value) }
     }
 
     static func perMinuteHR(_ rows: ArraySlice<(RecordHeader, R18)>) -> [Int: Double] {

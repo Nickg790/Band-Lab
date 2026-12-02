@@ -3,8 +3,9 @@ import SQLite3
 
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-/// Local SQLite store. Raw band records are kept for `rawRetentionDays`; nightly summaries, live heart-rate
-/// minutes and check-ins are kept forever (they are tiny). All access goes through one serial queue.
+/// Local SQLite store. Raw band records are stored as zlib-compressed chunks (one per history chunk) and kept for
+/// `rawRetentionDays`; nightly summaries and check-ins are kept forever (a few KB per day).
+/// All access goes through one serial queue.
 final class Store {
     static let shared = Store()
 
@@ -18,14 +19,32 @@ final class Store {
         sqlite3_open(url.path, &db)
         exec("PRAGMA journal_mode=WAL")
         exec("""
-        CREATE TABLE IF NOT EXISTS records (layout INTEGER, unix INTEGER, subsec INTEGER, raw BLOB,
-            PRIMARY KEY (layout, unix, subsec));
+        CREATE TABLE IF NOT EXISTS raw_chunks (id INTEGER PRIMARY KEY, start INTEGER, end INTEGER, n INTEGER,
+            data BLOB);
+        CREATE INDEX IF NOT EXISTS raw_chunks_end ON raw_chunks (end);
         CREATE TABLE IF NOT EXISTS live_hr (unix INTEGER PRIMARY KEY, hr INTEGER, rr TEXT, source TEXT);
         CREATE TABLE IF NOT EXISTS events (unix INTEGER, name TEXT, PRIMARY KEY (unix, name));
         CREATE TABLE IF NOT EXISTS nights (onset INTEGER PRIMARY KEY, json TEXT);
         CREATE TABLE IF NOT EXISTS checkins (day TEXT PRIMARY KEY, json TEXT);
         CREATE TABLE IF NOT EXISTS whoop_days (day TEXT PRIMARY KEY, json TEXT);
         """)
+        migrateLegacyRecords()
+    }
+
+    /// Version 0.1 stored every frame uncompressed in `records`: move them into compressed chunks once.
+    private func migrateLegacyRecords() {
+        let exists = rows("SELECT name FROM sqlite_master WHERE type='table' AND name='records'") { Store.text($0, 0) }
+        guard !exists.isEmpty else { return }
+        while true {
+            let batch = rows("SELECT rowid, unix, raw FROM records ORDER BY rowid LIMIT 3600") {
+                (Int(sqlite3_column_int64($0, 0)), Int(sqlite3_column_int64($0, 1)), Store.blob($0, 2))
+            }
+            guard let last = batch.last else { break }
+            insertChunk(batch.map { (UInt32($0.1), $0.2) })
+            run("DELETE FROM records WHERE rowid <= ?", [last.0])
+        }
+        exec("DROP TABLE records")
+        exec("VACUUM")
     }
 
     // MARK: low level
@@ -86,34 +105,64 @@ final class Store {
         return Array(UnsafeRawBufferPointer(start: p, count: n))
     }
 
-    // MARK: records (raw history frames)
+    // MARK: raw history frames (compressed chunks)
 
-    /// Writes a batch of raw record frames in one transaction. Called BEFORE a history chunk is acknowledged.
-    func saveRecords(_ batch: [(layout: UInt8, unix: UInt32, subsec: UInt16, raw: [UInt8])]) {
-        guard !batch.isEmpty else { return }
-        queue.sync {
-            exec("BEGIN")
-            let stmt = prepare("INSERT OR IGNORE INTO records VALUES (?,?,?,?)")
-            for r in batch {
-                sqlite3_reset(stmt)
-                bind(stmt, [Int(r.layout), r.unix, Int(r.subsec), r.raw])
-                sqlite3_step(stmt)
-            }
-            sqlite3_finalize(stmt)
-            exec("COMMIT")
+    private func insertChunk(_ frames: [(unix: UInt32, raw: [UInt8])]) {
+        guard !frames.isEmpty else { return }
+        var packed = Data()
+        for f in frames {
+            let n = UInt16(f.raw.count)
+            packed.append(contentsOf: [UInt8(n & 0xFF), UInt8(n >> 8)])
+            packed.append(contentsOf: f.raw)
         }
+        let blob: Data = (try? (packed as NSData).compressed(using: .zlib)).map { $0 as Data } ?? packed
+        let ts = frames.map(\.unix)
+        run("INSERT INTO raw_chunks (start, end, n, data) VALUES (?,?,?,?)",
+            [ts.min()!, ts.max()!, frames.count, [UInt8](blob)])
     }
 
-    func rawRecords(layout: UInt8, from: Int, to: Int) -> [[UInt8]] {
-        queue.sync {
-            rows("SELECT raw FROM records WHERE layout = ? AND unix BETWEEN ? AND ? ORDER BY unix",
-                 [Int(layout), from, to]) { Store.blob($0, 0) }
+    private static func unpack(_ blob: [UInt8]) -> [[UInt8]] {
+        let data = Data(blob)
+        let plain: Data = (try? (data as NSData).decompressed(using: .zlib)).map { $0 as Data } ?? data
+        let bytes = [UInt8](plain)
+        var out: [[UInt8]] = [], i = 0
+        while i + 2 <= bytes.count {
+            let n = Int(bytes[i]) | Int(bytes[i + 1]) << 8
+            i += 2
+            guard i + n <= bytes.count else { break }
+            out.append(Array(bytes[i..<i + n]))
+            i += n
         }
+        return out
+    }
+
+    /// Saves one history chunk. Called BEFORE that chunk is acknowledged to the band.
+    func saveRecords(_ batch: [(layout: UInt8, unix: UInt32, subsec: UInt16, raw: [UInt8])]) {
+        guard !batch.isEmpty else { return }
+        queue.sync { insertChunk(batch.map { ($0.unix, $0.raw) }) }
+    }
+
+    /// Raw frames of one layout between two times, oldest first, duplicates (re-reads) removed.
+    func rawRecords(layout: UInt8, from: Int, to: Int) -> [[UInt8]] {
+        let blobs: [[UInt8]] = queue.sync {
+            rows("SELECT data FROM raw_chunks WHERE end >= ? AND start <= ? ORDER BY start", [from, to]) { Store.blob($0, 0) }
+        }
+        var seen = Set<UInt64>()
+        var out: [(UInt32, [UInt8])] = []
+        for b in blobs {
+            for f in Store.unpack(b) where f.count > 21 && f[9] == layout {
+                let t = UInt32(f[15]) | UInt32(f[16]) << 8 | UInt32(f[17]) << 16 | UInt32(f[18]) << 24
+                guard Int(t) >= from, Int(t) <= to else { continue }
+                let key = UInt64(t) << 16 | UInt64(f[19]) | UInt64(f[20]) << 8
+                if seen.insert(key).inserted { out.append((t, f)) }
+            }
+        }
+        return out.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
     func recordSpan() -> (Int, Int, Int)? {
         queue.sync {
-            rows("SELECT MIN(unix), MAX(unix), COUNT(*) FROM records WHERE layout = 18") {
+            rows("SELECT MIN(start), MAX(end), SUM(n) FROM raw_chunks") {
                 (Int(sqlite3_column_int64($0, 0)), Int(sqlite3_column_int64($0, 1)), Int(sqlite3_column_int64($0, 2)))
             }.first.flatMap { $0.2 > 0 ? $0 : nil }
         }
@@ -189,8 +238,10 @@ final class Store {
     func prune(keepDays days: Int) -> Int64 {
         let cutoff = Int(Date().timeIntervalSince1970) - days * 86_400
         queue.sync {
-            run("DELETE FROM records WHERE unix < ?", [cutoff])
+            run("DELETE FROM raw_chunks WHERE end < ?", [cutoff])
             run("DELETE FROM live_hr WHERE unix < ?", [cutoff])
+            exec("PRAGMA wal_checkpoint(TRUNCATE)")
+            exec("VACUUM")                       // actually give the space back to the phone
             exec("PRAGMA wal_checkpoint(TRUNCATE)")
         }
         return fileSize()

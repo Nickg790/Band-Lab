@@ -88,9 +88,6 @@ struct TrendsView: View {
     }
 }
 
-private extension Night {
-    var sleepPerformanceOpt: Double? { sleepPerformance > 0 ? sleepPerformance : nil }
-}
 
 /// Month calendar with each day's number coloured by that morning's recovery (red / yellow / green).
 struct RecoveryCalendar: View {

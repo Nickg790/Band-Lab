@@ -13,3 +13,4 @@ ios/*.xcodeproj/
 ios/Payload/
 ios/*.ipa
 .DS_Store
+dist/
