@@ -9,6 +9,9 @@ struct BreatheView: View {
     @AppStorage("breathe.pace") private var pace = 6.0
     @AppStorage("breathe.minutes") private var minutes = 2
     @State private var visible = false
+    /// Opened from the Live tab, which keeps live mode on itself: don't switch it off when going back there
+    /// (the two screens' appear/disappear calls can arrive in either order).
+    var keepLiveOnExit = false
 
     var body: some View {
         ScrollView {
@@ -44,7 +47,7 @@ struct BreatheView: View {
         .onDisappear {
             visible = false
             session.cancel()
-            link.setLive(false)
+            if !keepLiveOnExit { link.setLive(false) }
         }
     }
 

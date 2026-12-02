@@ -153,7 +153,7 @@ struct LiveView: View {
                                     valueColor: Stress.color(stats.stress.latest),
                                     averageColor: Stress.color(stats.stress.average),
                                     legend: stats.stress.average.map { "1-hour average: " + Stress.label($0).lowercased() })
-                        NavigationLink { BreatheView() } label: {
+                        NavigationLink { BreatheView(keepLiveOnExit: true) } label: {
                             Label("Breathe", systemImage: "wind")
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
