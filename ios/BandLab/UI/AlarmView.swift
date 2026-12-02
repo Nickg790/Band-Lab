@@ -49,9 +49,10 @@ struct AlarmView: View {
 
             Section {
                 Button { link.testAlarm(alarm) } label: { Label("Test this vibration on the band", systemImage: "waveform") }
+                Button { link.testFullAlarm(alarm) } label: { Label("Ring the full alarm now", systemImage: "alarm") }
                 Button(role: .destructive) { link.stopVibration() } label: { Label("Stop vibrating", systemImage: "stop.circle") }
             } footer: {
-                Text("Custom patterns use the band's alarm format from the official app. If the band doesn't accept a custom pattern, the alarm still rings with its default vibration and this screen says so.")
+                Text("The band confirms every alarm it accepts; the line under the alarm time shows what the band answered.")
             }
         }
         .navigationTitle("Alarm")

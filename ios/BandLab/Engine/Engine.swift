@@ -11,13 +11,17 @@ final class Engine: ObservableObject {
     @Published private(set) var busy = false
 
     private let work = DispatchQueue(label: "bandlab.engine", qos: .utility)
+    private var lastAuto = Date.distantPast
     private static let onsetLagS = 14 * 60 + 6
     private static let rhrOffset = 4.9
     private static let nightMergeS = 2 * 3600
 
     init() {
         NotificationCenter.default.addObserver(forName: .bandSynced, object: nil, queue: nil) { [weak self] _ in
-            self?.recompute()
+            // syncs run every minute while Live is open: rescore at most every 10 minutes
+            guard let self, Date().timeIntervalSince(self.lastAuto) > 600 else { return }
+            self.lastAuto = Date()
+            self.recompute()
         }
     }
 

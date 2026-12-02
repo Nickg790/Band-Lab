@@ -49,7 +49,7 @@ final class BandLink: NSObject, ObservableObject {
     private enum Cmd: UInt8 {
         case toggleRealtimeHR = 3, abortHistory = 20, sendHistory = 22, historyResult = 23, getDataRange = 34,
              setAlarm = 66, getAlarm = 67, runAlarm = 68, disableAlarm = 69, runHaptics = 79, stopHaptics = 122,
-             getHello = 145
+             getHello = 145, getClock = 147
     }
 
     private let q = DispatchQueue(label: "bandlab.ble")
@@ -70,6 +70,7 @@ final class BandLink: NSObject, ObservableObject {
     private var rrWindow: [Int] = []
     private var lastLiveSaved = 0
     private var pendingAlarm: (fire: Date, pattern: [UInt8])?
+    private var clockOffset = 0
     private var armedKey: String { get { UserDefaults.standard.string(forKey: "armedKey") ?? "" }
                                    set { UserDefaults.standard.set(newValue, forKey: "armedKey") } }
 
@@ -98,17 +99,41 @@ final class BandLink: NSObject, ObservableObject {
     }
 
     // MARK: alarm
+    //
+    // Formats from OpenHoop (docs/provenance.md, packages/protocol/src/requests.ts), checked against the official app:
+    //   SET_ALARM_TIME  [04][slot][u32 band unix s][u16 1/32768 s][8 effects][u16 effect loops][u8 pattern loops]
+    //                   [u8 seconds][u8 alarm type 0]   (21 bytes, at least 60 s in the future)
+    //   RUN_ALARM [02][slot]   DISABLE_ALARM [02][slot | FF]   GET_ALARM_TIME [04][slot]
+    //   RUN_HAPTICS [01][8 effects][00 00][loops 1-6]          STOP_HAPTICS [01]
+    //   replies carry [04][status]..: 1 = valid pattern, 5 = played, 10 = invalid alarm time, ...
+
+    private static let alarmSlot: UInt8 = 1
+    private static let alarmStatus = ["unknown", "accepted", "invalid vibration effect", "invalid loop count",
+                                      "invalid duration", "played", "haptics failure", "haptics timeout", "haptics busy",
+                                      "stopped", "invalid alarm time", "invalid alarm slot"]
 
     /// Arms the band for the next occurrence of the saved alarm (or turns it off).
     func armAlarm(force: Bool = false) { q.async { self.applyAlarm(AlarmConfig.current, force: force) } }
 
-    /// Rings the band ~3 s from now with this pattern, then re-arms the real alarm.
+    /// Plays this vibration pattern on the band right now.
     func testAlarm(_ a: AlarmConfig) {
         q.async {
             guard self.dataChannel else { self.publish { self.alarmNote = "Band not connected" }; return }
-            self.setAlarm(at: Date().addingTimeInterval(3), pattern: a.patternBytes)
-            self.publish { self.alarmNote = "Test: the band should vibrate in a few seconds…" }
-            self.q.asyncAfter(deadline: .now() + Double(a.durationSeconds) + 8) { self.applyAlarm(AlarmConfig.current, force: true) }
+            let loops = UInt8(min(6, max(1, a.durationSeconds / 5)))
+            self.send(.runHaptics, [1] + a.effects + [0, 0, loops])
+            self.publish { self.alarmNote = "Playing the pattern on the band…" }
+        }
+    }
+
+    /// Rings the full alarm now (arms it 5 min ahead with this pattern, then RUN_ALARM), then re-arms the real one.
+    func testFullAlarm(_ a: AlarmConfig) {
+        q.async {
+            guard self.dataChannel else { self.publish { self.alarmNote = "Band not connected" }; return }
+            self.setAlarm(at: Date().addingTimeInterval(300), config: a)
+            self.q.asyncAfter(deadline: .now() + 1.5) { self.send(.runAlarm, [2, Self.alarmSlot]) }
+            self.q.asyncAfter(deadline: .now() + Double(a.durationSeconds) + 6) {
+                self.applyAlarm(AlarmConfig.current, force: true)
+            }
         }
     }
 
@@ -119,45 +144,63 @@ final class BandLink: NSObject, ObservableObject {
         }
     }
 
-    /// One of the band's built-in vibration presets (quick check that haptics work).
-    func buzzPreset() { q.async { self.send(.runHaptics, [2, 2, 0, 0, 0]) } }
-
     private func applyAlarm(_ a: AlarmConfig, force: Bool) {
         guard dataChannel else { publish { self.alarmNote = "Will be set on the band when it connects" }; return }
-        guard let fire = a.nextFire() else {
-            send(.disableAlarm, [1, 0xFF])
+        guard let fire = a.nextFire(after: Date().addingTimeInterval(60)) else {
+            send(.disableAlarm, [2, 0xFF])
             armedKey = ""
             publish { self.alarmNote = "Alarm off" }
             return
         }
-        let key = "\(Int(fire.timeIntervalSince1970))-\(a.patternBytes)"
+        let key = "\(Int(fire.timeIntervalSince1970))-\(a.alarmPattern)"
         if !force && key == armedKey { return }
         armedKey = key
-        setAlarm(at: fire, pattern: a.patternBytes)
+        setAlarm(at: fire, config: a)
         let when = Self.dayTime.string(from: fire)
         publish { self.alarmNote = "Setting the band alarm for \(when)…" }
     }
 
-    private func setAlarm(at fire: Date, pattern: [UInt8]) {
-        pendingAlarm = (fire, pattern)
-        let t = UInt32(fire.timeIntervalSince1970)
+    private func setAlarm(at fire: Date, config a: AlarmConfig) {
+        pendingAlarm = (fire, a.alarmPattern)
+        let t = UInt32(Int(fire.timeIntervalSince1970) + clockOffset)
         let time: [UInt8] = [UInt8(t & 0xFF), UInt8(t >> 8 & 0xFF), UInt8(t >> 16 & 0xFF), UInt8(t >> 24)]
-        send(.setAlarm, [4, 1] + time + [0, 0] + pattern)      // revision 4: custom vibration pattern
+        send(.setAlarm, [4, Self.alarmSlot] + time + [0, 0] + a.alarmPattern + [0])
+        q.asyncAfter(deadline: .now() + 1) { self.send(.getAlarm, [4, Self.alarmSlot]) }   // read it back
     }
 
     private func alarmReply(_ c: CommandResponse) {
-        note("alarm cmd \(c.command) result \(c.result) body \(c.body.map { String(format: "%02x", $0) }.joined())")
-        guard c.command == Cmd.setAlarm.rawValue, c.result != 2, let p = pendingAlarm else { return }
-        let when = Self.dayTime.string(from: p.fire)
-        if c.result == 1 {
-            publish { self.alarmNote = "Set on the band for \(when) ✓" }
+        let hex = c.body.map { String(format: "%02x", $0) }.joined()
+        note("band cmd \(c.command) result \(c.result) body \(hex)")
+        let status = c.body.count >= 2 ? Int(c.body[1]) : 0
+        let statusName = status < Self.alarmStatus.count ? Self.alarmStatus[status] : "code \(status)"
+        switch c.command {
+        case Cmd.setAlarm.rawValue where c.result != 2:
+            guard let p = pendingAlarm else { return }
+            let when = Self.dayTime.string(from: p.fire)
             pendingAlarm = nil
-        } else {
-            // Custom pattern refused: fall back to the basic alarm with the band's default vibration.
-            let t = UInt32(p.fire.timeIntervalSince1970)
-            send(.setAlarm, [1, UInt8(t & 0xFF), UInt8(t >> 8 & 0xFF), UInt8(t >> 16 & 0xFF), UInt8(t >> 24), 0, 0])
-            pendingAlarm = nil
-            publish { self.alarmNote = "Set for \(when) with the band's default vibration (custom pattern not accepted)" }
+            if c.result == 1 && status <= 1 {
+                publish { self.alarmNote = "Set on the band for \(when) ✓" }
+            } else {
+                armedKey = ""
+                publish { self.alarmNote = "The band refused the alarm (\(statusName)). Try another pattern." }
+            }
+        case Cmd.getAlarm.rawValue where c.result == 1 && c.body.count >= 6 && c.body[0] == 4:
+            let active = c.body[1] == 1
+            let t = Int(UInt32(c.body[2]) | UInt32(c.body[3]) << 8 | UInt32(c.body[4]) << 16 | UInt32(c.body[5]) << 24)
+            let when = Self.dayTime.string(from: Date(timeIntervalSince1970: TimeInterval(t - clockOffset)))
+            publish { self.alarmNote = active ? "Armed on the band for \(when) ✓" : "The band reports no alarm armed" }
+        case Cmd.runHaptics.rawValue, Cmd.runAlarm.rawValue:
+            if c.result != 1 && c.result != 2 {
+                publish { self.alarmNote = "The band didn't play it (\(statusName))." }
+            } else if status == 5 || status == 1 {
+                publish { self.alarmNote = "Played ✓" }
+            }
+        case Cmd.getClock.rawValue where c.result == 1 && c.body.count >= 5:
+            let band = Int(UInt32(c.body[1]) | UInt32(c.body[2]) << 8 | UInt32(c.body[3]) << 16 | UInt32(c.body[4]) << 24)
+            clockOffset = band - Int(Date().timeIntervalSince1970)
+            note("band clock offset \(clockOffset) s")
+        default:
+            break
         }
     }
 
@@ -219,7 +262,8 @@ final class BandLink: NSObject, ObservableObject {
 
     private func startSync(force: Bool = false) {
         guard dataChannel, !syncing else { return }
-        if !force && Date().timeIntervalSince(lastSyncAttempt) < 30 * 60 { return }
+        let interval: TimeInterval = liveWanted ? 60 : 15 * 60      // every minute while the Live screen is open
+        if !force && Date().timeIntervalSince(lastSyncAttempt) < interval { return }
         syncing = true
         syncStarted = Date()
         lastSyncAttempt = Date()
@@ -297,13 +341,13 @@ final class BandLink: NSObject, ObservableObject {
             onLive(hr: Int(r.heartRate), rr: r.rrMs, unix: Int(r.unix), source: "band")
         case let .event(e):
             Store.shared.saveEvent(unix: e.unix, name: e.name)
-            if e.name.contains("ALARM_EXECUTED") {
+            if e.name.contains("ALARM_EXECUTED") || e.number == 57 {
                 note("alarm rang")
                 q.asyncAfter(deadline: .now() + 90) { self.applyAlarm(AlarmConfig.current, force: true) }
             }
             if let b = e.battery { publish { self.battery = Int(b.socPercent.rounded()) } }
         case let .commandResponse(c):
-            if [66, 67, 68, 69, 79, 122].contains(c.command) { alarmReply(c) }
+            if [66, 67, 68, 69, 79, 122, 147].contains(c.command) { alarmReply(c) }
             if let r = c.dataRange, let behind = r.pagesBehind {
                 let hours = Double(behind) / 245
                 publish { self.syncNote = String(format: "%.1f h of new data on the band", hours) }
@@ -455,7 +499,8 @@ extension BandLink: CBPeripheralDelegate {
             publish { self.dataChannel = true }
             setStatus(.connected)
             if liveWanted { send(.toggleRealtimeHR, [1]) }
-            applyAlarm(AlarmConfig.current, force: true)
+            send(.getClock, [0])
+            q.asyncAfter(deadline: .now() + 2) { self.applyAlarm(AlarmConfig.current, force: true) }
             q.asyncAfter(deadline: .now() + 1) { self.startSync(force: true) }
         }
     }

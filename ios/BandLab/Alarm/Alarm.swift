@@ -80,8 +80,9 @@ struct AlarmConfig: Codable, Equatable {
         }
     }
 
-    /// `AlarmHapticsPattern`: effects[8], loopControlForEffects u16, overallWaveformLoopControl u8, duration u8.
-    var patternBytes: [UInt8] {
-        effects + [0xFF, 0x00, 0xFF, UInt8(max(5, min(120, durationSeconds)))]
+    /// `AlarmHapticsPattern`: effects[8], effect loops u16 (0), pattern loops u8, duration in seconds u8.
+    /// The official app's own alarm uses effects [47, 152], 7 pattern loops, 30 s.
+    var alarmPattern: [UInt8] {
+        effects + [0, 0, 7, UInt8(max(5, min(120, durationSeconds)))]
     }
 }
