@@ -207,7 +207,7 @@ async def run(args) -> int:
         elif args.mode == "backfill":
             state = json.load(open(STATE)) if os.path.exists(STATE) else None
             if not args.resume:
-                if before["pages_behind"]:
+                if (before["pages_behind"] or 0) > 200:   # a few new minutes are fine; they sync later
                     print("run `sync` first, so the band has no unsynced data before rewinding")
                     return 4
                 cap = before["total_pages"]

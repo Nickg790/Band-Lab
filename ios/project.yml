@@ -16,7 +16,7 @@ targets:
     dependencies:
       - package: Whoop5Protocol
         product: Whoop5Protocol
-      - sdk: SQLite3.tbd
+      - sdk: libsqlite3.tbd
     info:
       path: BandLab/Info.plist
       properties:
