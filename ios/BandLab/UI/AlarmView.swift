@@ -237,9 +237,9 @@ struct MorningPlan: View {
                             text: "Smart wake: the band buzzes as soon as you seem to be in light sleep (never after \(set))."))
         }
         let strength = alarm.strength.name.lowercased()
-        out.append(Line(when: set,
-                        text: "Band: \(alarm.style.name) pattern, \(strength), for \(alarm.durationSeconds) s."
-                            + (alarm.antiSnooze ? " Double-tap the band to pause it for 1 minute." : "")))
+        var band = "Band: \(alarm.style.name) pattern, \(strength), for \(alarm.durationSeconds) s."
+        if alarm.antiSnooze { band += " Double-tap the band to pause it for 1 minute." }
+        out.append(Line(when: set, text: band))
         let phoneOn = alarm.phoneBackup && phoneAlarms
         if alarm.antiSnooze {
             var t = "The band buzzes again about every minute"
@@ -363,12 +363,17 @@ struct RehearsalSection: View {
             }
             if let error { Text(error).font(.footnote).foregroundStyle(Theme.yellow) }
         } header: { Text("Rehearse a morning") } footer: {
-            Text("The real sequence on a fast clock: the band rings in 90 s with your pattern, then "
-                 + (alarm.antiSnooze ? "walk \(alarm.stepsToDismiss) steps to turn it off" : "it rings once")
-                 + (alarm.phoneBackup ? ", iPhone backup alarms at +3 and +5 min" : "")
-                 + (alarm.antiSnooze && alarm.relapseWatch ? ", then a 5-min stay-up check (lying still for 2 min brings it back)" : "")
-                 + ". Double-tapping the band is optional. Your real alarm is put back on the band afterwards.")
+            Text(footer)
         }
+    }
+
+    private var footer: String {
+        var s = "The real sequence on a fast clock: the band rings in 90 s with your pattern, then "
+        s += alarm.antiSnooze ? "walk \(alarm.stepsToDismiss) steps to turn it off" : "it rings once"
+        if alarm.phoneBackup { s += ", iPhone backup alarms at +3 and +5 min" }
+        if alarm.antiSnooze && alarm.relapseWatch { s += ", then a 5-min stay-up check (lying still for 2 min brings it back)" }
+        s += ". Double-tapping the band is optional. Your real alarm is put back on the band afterwards."
+        return s
     }
 }
 
