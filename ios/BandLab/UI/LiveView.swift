@@ -97,7 +97,7 @@ struct LiveView: View {
     @State private var tab = Tab.heart
 
     enum Tab: String, CaseIterable, Identifiable {
-        case heart = "Heart", hrv = "HRV", breath = "Breath", skin = "Skin", move = "Move"
+        case heart = "Heart", strain = "Strain", hrv = "HRV", breath = "Breath", skin = "Skin", move = "Move"
         var id: String { rawValue }
     }
 
@@ -125,6 +125,7 @@ struct LiveView: View {
 
                     switch tab {
                     case .heart: heart
+                    case .strain: LiveStrainPanel()
                     case .hrv:
                         MetricPanel(title: "Heart rate variability", unit: "ms", metric: stats.hrv, decimals: 0, color: Theme.accent,
                                     note: "Rolling 5-minute RMSSD from beat-to-beat intervals. Highest when you're calm and still.",
@@ -145,7 +146,7 @@ struct LiveView: View {
                 .padding()
             }
             .navigationTitle("Live")
-            .onAppear { link.setLive(true); link.syncNow(); stats.start() }
+            .onAppear { link.setLive(true); link.syncNow(); stats.start(); DayTracker.shared.refresh() }
             .onDisappear { link.setLive(false); stats.stop() }
             .onReceive(link.$liveHR.compactMap { $0 }) { hr in
                 samples.append(Sample(t: Date(), hr: hr))

@@ -22,6 +22,7 @@ struct Night: Codable, Identifiable, Equatable {
     var steps: Int? = nil
     var avgHR: Double? = nil       // cycle average heart rate
     var maxHR: Double? = nil       // cycle peak (1-minute) heart rate
+    var activeMin: Double? = nil   // minutes at 60 %+ of heart-rate reserve (zones 2-5)
 
     var efficiency: Double? { inBedMin > 0 ? min(100, asleepMin / inBedMin * 100) : nil }
 
@@ -71,6 +72,8 @@ struct Profile: Codable, Equatable {
     var heightCm = 180.0
     var weightKg = 80.0
     var maxHR: Double?             // learned from data when nil
+    var vo2Anchor: Double?         // a known VO2 max (WHOOP's last value or a lab test) to calibrate against
+    var vo2Offset: Double?         // anchor minus our raw estimate at the time it was set
 
     var age: Double { Date().timeIntervalSince(birthDate) / (365.25 * 86_400) }
     var effectiveMaxHR: Double { maxHR ?? (208 - 0.7 * age) }   // Tanaka

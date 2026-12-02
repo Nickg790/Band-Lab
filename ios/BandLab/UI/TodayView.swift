@@ -3,7 +3,11 @@ import SwiftUI
 struct TodayView: View {
     @EnvironmentObject var link: BandLink
     @EnvironmentObject var engine: Engine
-    @State private var offset = 0          // 0 = latest night, 1 = the one before, …
+    @EnvironmentObject var tracker: DayTracker
+    @State private var offset = 0
+
+    /// Today's live values (strain, calories, steps) when looking at the latest night.
+    private var live: DayLive? { offset == 0 ? tracker.today : nil }          // 0 = latest night, 1 = the one before, …
 
     private var index: Int? { engine.nights.isEmpty ? nil : max(0, engine.nights.count - 1 - offset) }
     private var night: Night? { index.map { engine.nights[$0] } }
@@ -25,13 +29,17 @@ struct TodayView: View {
                                  color: Theme.recovery(night?.recovery), big: true)
                         }
                         NavigationLink { StrainDetail(night: night, prior: prior) } label: {
-                            Dial(label: "Strain", value: night?.dayStrain, max: 21, unit: "", color: Theme.strain, decimals: 1)
+                            Dial(label: live == nil ? "Strain" : "Strain · live", value: live?.strain ?? night?.dayStrain,
+                                 max: 21, unit: "", color: Theme.strain, decimals: 1)
                         }
                     }
                     .buttonStyle(.plain)
 
                     if let n = night {
                         InsightCard(night: n)
+                        if let target = StrainScale.target(recovery: n.recovery), offset == 0 {
+                            StrainTargetBar(strain: live?.strain ?? 0, target: target)
+                        }
                         AlarmChip()
                         VStack(spacing: 8) {
                             MetricCard(icon: "waveform.path.ecg", name: "Heart rate variability", value: n.hrv, unit: "ms",
@@ -40,9 +48,10 @@ struct TodayView: View {
                                        base: avg(\.respRate), decimals: 1, higherIsBetter: false)
                             MetricCard(icon: "moon", name: "Sleep performance", value: n.sleepPerformance, unit: "%",
                                        base: avg(\.sleepPerformanceOpt), higherIsBetter: true)
-                            MetricCard(icon: "flame", name: "Calories", value: n.calories, unit: "",
-                                       base: avg(\.calories), higherIsBetter: nil)
-                            MetricCard(icon: "figure.walk", name: "Steps", value: n.steps.map(Double.init), unit: "",
+                            MetricCard(icon: "flame", name: live == nil ? "Calories" : "Calories so far",
+                                       value: live?.calories ?? n.calories, unit: "", base: avg(\.calories), higherIsBetter: nil)
+                            MetricCard(icon: "figure.walk", name: live == nil ? "Steps" : "Steps so far",
+                                       value: (live?.steps ?? n.steps).map(Double.init), unit: "",
                                        base: avg(\.stepsD), higherIsBetter: true)
                             MetricCard(icon: "heart", name: "Resting heart rate", value: n.rhr, unit: "bpm",
                                        base: avg(\.rhr), higherIsBetter: false)
@@ -53,6 +62,12 @@ struct TodayView: View {
                                        note: "vs your usual")
                             MetricCard(icon: "drop", name: "Blood oxygen", value: n.spo2, unit: "%", base: avg(\.spo2),
                                        decimals: 1, higherIsBetter: true)
+                            NavigationLink { VO2Detail() } label: {
+                                MetricCard(icon: "lungs.fill", name: "VO₂ max", value: Fitness.vo2(engine.nights)?.value,
+                                           unit: "", base: nil, higherIsBetter: nil,
+                                           note: Fitness.vo2(engine.nights).map { $0.category } ?? "tap for details")
+                            }
+                            .buttonStyle(.plain)
                         }
                     } else {
                         ContentUnavailableView("No nights yet", systemImage: "moon.zzz",

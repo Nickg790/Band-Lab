@@ -207,6 +207,10 @@ struct StrainDetail: View {
                     }
                     .listRowBackground(Color.clear)
                 }
+                Section {
+                    Text(StrainScale.category(n.dayStrain)).font(.headline).foregroundStyle(Theme.strain)
+                    Text(StrainScale.explanation).font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("Day") {
                     Row(name: "Calories", value: n.calories.map { "\(Int($0)) kcal" } ?? "–")
                     Row(name: "Steps", value: n.steps.map { "\($0)" } ?? "–")

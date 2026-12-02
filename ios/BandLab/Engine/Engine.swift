@@ -93,16 +93,21 @@ final class Engine: ObservableObject {
             let next = i + 1 < groups.count ? Int(groups[i + 1].first!.onsetUnix) - Self.onsetLagS : (times.last ?? wake)
             let cycle = slice(onset, next)
             let mins = Self.perMinuteHR(cycle)
+            let rhr = hrMeans.min().map { $0 + Self.rhrOffset }
+            let strain = Self.dayStrain(cycle)
+            let avgHR = mins.isEmpty ? nil : mins.values.reduce(0, +) / Double(mins.count)
+            let hrMax = Profile.current.effectiveMaxHR, rest = rhr ?? 55
+            let active = Double(mins.values.filter { ($0 - rest) / (hrMax - rest) >= 0.6 }.count)
             out.append(Night(
                 onset: onset, wake: wake, inBedMin: Double(inBedS) / 60, asleepMin: Double(inBedS) * 0.95 / 60,
-                hrv: Self.median(rmssds), rhr: hrMeans.min().map { $0 + Self.rhrOffset },
+                hrv: Self.median(rmssds), rhr: rhr,
                 respRate: Self.median(resp), skinTempC: temps.isEmpty ? nil : temps.reduce(0, +) / Double(temps.count),
                 skinTempDev: nil, spo2: spo2.isEmpty ? nil : spo2.reduce(0, +) / Double(spo2.count),
                 sleepNeedMin: 0, sleepPerformance: 0, recovery: nil,
-                dayStrain: Self.dayStrain(cycle), calories: Self.calories(cycle, from: onset, to: next),
-                source: "band", steps: Self.steps(cycle),
-                avgHR: mins.isEmpty ? nil : mins.values.reduce(0, +) / Double(mins.count),
-                maxHR: mins.values.max()))
+                dayStrain: strain,
+                calories: Self.calories(hours: Double(next - onset) / 3600, avgHR: avgHR, strain: strain),
+                source: "band", steps: Self.steps(cycle), avgHR: avgHR, maxHR: mins.values.max(),
+                activeMin: active))
         }
         return out
     }
@@ -163,19 +168,13 @@ final class Engine: ObservableObject {
 
     /// Calories: resting energy for every minute of the cycle + heart-rate based activity energy (Keytel) when
     /// HR is clearly above resting. Calibrated against WHOOP's numbers in the PC lab later.
-    static func calories(_ rows: ArraySlice<(RecordHeader, R18)>, from: Int, to: Int) -> Double? {
-        let p = Profile.current
-        let minutes = perMinuteHR(rows)
-        let total = max(1, (to - from) / 60)
-        let restPerMin = p.bmr / 1440
-        var kcal = Double(total) * restPerMin
-        for (_, hr) in minutes where hr >= 90 {
-            let active = p.isMale
-                ? (-55.0969 + 0.6309 * hr + 0.1988 * p.weightKg + 0.2017 * p.age) / 4.184
-                : (-20.4022 + 0.4472 * hr - 0.1263 * p.weightKg + 0.074 * p.age) / 4.184
-            kcal += max(0, active - restPerMin)
-        }
-        return kcal
+    /// Calories for a stretch of the day, fitted to 548 of your days of WHOOP calories (PC lab, Dec 2026):
+    /// kcal = -705.8 × (hours/24) + 55.30 × hours + 0.4355 × hours × average HR + 119.09 × strain.
+    /// Typical error vs WHOOP's own number about 13 % per day; it gets refit as band data accumulates.
+    static func calories(hours: Double, avgHR: Double?, strain: Double?) -> Double? {
+        guard hours > 0, let avg = avgHR else { return nil }
+        let v = -705.809 * (hours / 24) + 55.3045 * hours + 0.4355 * hours * avg + 119.0871 * (strain ?? 0)
+        return max(Profile.current.bmr * hours / 24, v)
     }
 
     /// Steps from the band's step counter: sum of forward increments (resets and jumps ignored).

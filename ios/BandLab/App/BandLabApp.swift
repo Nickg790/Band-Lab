@@ -4,6 +4,7 @@ import SwiftUI
 struct BandLabApp: App {
     @StateObject private var link = BandLink.shared
     @StateObject private var engine = Engine.shared
+    @StateObject private var tracker = DayTracker.shared
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
@@ -11,11 +12,12 @@ struct BandLabApp: App {
             ContentView()
                 .environmentObject(link)
                 .environmentObject(engine)
+                .environmentObject(tracker)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
         }
         .onChange(of: phase) { _, now in
-            if now == .active { link.syncNow(); engine.recompute() }
+            if now == .active { link.syncNow(); engine.recompute(); tracker.start() } else { tracker.stop() }
         }
     }
 }
