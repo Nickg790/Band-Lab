@@ -14,10 +14,17 @@ struct LiveStrainPanel: View {
             Dial(label: "Strain so far", value: day?.strain, max: 21, unit: "", color: Theme.strain, decimals: 1, big: true)
             Text(StrainScale.category(day?.strain)).font(.headline).foregroundStyle(Theme.strain)
             if let target { StrainTargetBar(strain: day?.strain ?? 0, target: target) }
+            // Today is still building: show progress toward your usual full day, not a verdict on a partial day.
+            UsualDayProgress(icon: "bolt.heart", name: "Strain so far", value: day?.strain,
+                             usual: Baselines.daily(.strain, nights: engine.nights, whoop: engine.whoopDays),
+                             unit: "", decimals: 1)
+            UsualDayProgress(icon: "flame", name: "Calories so far", value: day?.calories,
+                             usual: Baselines.daily(.calories, nights: engine.nights, whoop: engine.whoopDays), unit: "kcal")
+            UsualDayProgress(icon: "figure.walk", name: "Steps so far", value: day?.steps.map(Double.init),
+                             usual: Baselines.daily(.steps, nights: engine.nights, whoop: engine.whoopDays), unit: "")
             HStack {
-                tile("Calories", day?.calories.map { "\(Int($0))" } ?? "–")
-                tile("Steps", day?.steps.map { "\($0)" } ?? "–")
                 tile("Avg HR", day?.avgHR.map { String(format: "%.0f", $0) } ?? "–")
+                tile("Max HR", day?.maxHR.map { String(format: "%.0f", $0) } ?? "–")
             }
             WorkoutControls()
             if let z = day?.zoneMinutes { ZoneBars(minutes: z) }
