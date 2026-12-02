@@ -31,6 +31,7 @@ enum Baselines {
 
     enum Nightly {
         case hrv, rhr, respRate, skinTemp, spo2, sleepHours, sleepPerformance, recovery, restorative, efficiency
+        case inBedHours, lightMin, deepMin, remMin, awakeMin
 
         var band: (Night) -> Double? {
             switch self {
@@ -44,6 +45,11 @@ enum Baselines {
             case .recovery: return { $0.recovery }
             case .restorative: return { $0.restorativePct }
             case .efficiency: return { $0.efficiency }
+            case .inBedHours: return { $0.inBedMin > 0 ? $0.inBedMin / 60 : nil }
+            case .lightMin: return { $0.lightMin }
+            case .deepMin: return { $0.deepMin }
+            case .remMin: return { $0.remMin }
+            case .awakeMin: return { $0.awakeMin }
             }
         }
 
@@ -52,10 +58,28 @@ enum Baselines {
             switch self {
             case .hrv: return { $0.hrv }
             case .rhr: return { $0.rhr }
+            case .respRate: return { $0.respRate }
+            case .skinTemp: return { $0.skinTemp }
+            case .spo2: return { $0.spo2 }
             case .sleepHours: return { d in d.asleepMin.flatMap { $0 > 0 ? $0 / 60 : nil } }
             case .sleepPerformance: return { $0.sleepPerformance }
             case .recovery: return { $0.recovery }
-            default: return nil
+            case .restorative:
+                // (deep + REM) / asleep, the same definition as the band nights
+                return { d in
+                    guard let deep = d.deepMin, let rem = d.remMin, let asleep = d.asleepMin, asleep > 0 else { return nil }
+                    return (deep + rem) / asleep * 100
+                }
+            case .efficiency:
+                return { d in
+                    guard let asleep = d.asleepMin, let bed = d.inBedMin, bed > 0 else { return nil }
+                    return min(100, asleep / bed * 100)
+                }
+            case .inBedHours: return { d in d.inBedMin.flatMap { $0 > 0 ? $0 / 60 : nil } }
+            case .lightMin: return { $0.lightMin }
+            case .deepMin: return { $0.deepMin }
+            case .remMin: return { $0.remMin }
+            case .awakeMin: return { $0.awakeMin }
             }
         }
     }
@@ -75,7 +99,8 @@ enum Baselines {
 
     // MARK: daily totals
 
-    enum Daily { case calories, steps, strain }
+    /// Whole-day values: totals (calories, steps, strain) and whole-day heart rate (average and peak).
+    enum Daily { case calories, steps, strain, avgHR, maxHR }
 
     /// Your usual FULL day: average of the last 30 completed days before `reference`'s morning (band days, filled
     /// with WHOOP days for strain and calories; steps only from band days). Today's in-progress cycle never counts,
@@ -88,6 +113,8 @@ enum Baselines {
             case .calories: v = n.calories
             case .steps: v = n.steps.map(Double.init)
             case .strain: v = n.dayStrain
+            case .avgHR: v = n.avgHR
+            case .maxHR: v = n.maxHR
             }
             return v.map { (key(n.date), $0) }
         }
@@ -95,6 +122,8 @@ enum Baselines {
             switch m {
             case .calories: return d.calories.map { (d.day, $0) }
             case .strain: return d.strain.map { (d.day, $0) }
+            case .avgHR: return d.avgHR.map { (d.day, $0) }
+            case .maxHR: return d.maxHR.map { (d.day, $0) }
             case .steps: return nil
             }
         }
@@ -378,30 +407,5 @@ struct UsualDayProgress: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-    }
-}
-
-/// The bubble shown above a chart while you drag your thumb across it: exact value + time.
-struct ScrubBubble: View {
-    let value: String
-    let time: Date
-    var seconds = false
-
-    var body: some View {
-        VStack(spacing: 1) {
-            Text(value).font(.subheadline.weight(.bold)).monospacedDigit()
-            Text(seconds ? time.formatted(.dateTime.hour().minute().second()) : time.formatted(date: .omitted, time: .shortened))
-                .font(.caption2).foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(Color(white: 0.2), in: RoundedRectangle(cornerRadius: 8))
-    }
-}
-
-enum Scrub {
-    /// The point nearest to the thumb (snaps the selection to real data).
-    static func nearest<T>(_ items: [T], to date: Date?, time: (T) -> Date) -> T? {
-        guard let date else { return nil }
-        return items.min { abs(time($0).timeIntervalSince(date)) < abs(time($1).timeIntervalSince(date)) }
     }
 }

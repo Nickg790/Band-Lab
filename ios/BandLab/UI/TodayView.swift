@@ -60,6 +60,8 @@ struct TodayView: View {
                                     .sleepPerformance, n, better: true)
                             nightly("bed.double.fill", "Hours of sleep", n.asleepMin > 0 ? n.asleepMin / 60 : nil, "h",
                                     .sleepHours, n, decimals: 1, better: true)
+                            nightly("moon.zzz", "Deep sleep (estimate)", n.deepMin, "min", .deepMin, n, better: true)
+                            nightly("sparkles", "REM sleep (estimate)", n.remMin, "min", .remMin, n, better: true)
                             dailyTotals(n)
                             nightly("bed.double", "Sleep efficiency", n.efficiency, "%", .efficiency, n, better: true)
                             nightly("thermometer.medium", "Skin temperature", n.skinTempC, "°C", .skinTemp, n,
@@ -115,6 +117,7 @@ struct TodayView: View {
         let strainUsual = Baselines.daily(.strain, before: n.date, nights: engine.nights, whoop: engine.whoopDays)
         let calUsual = Baselines.daily(.calories, before: n.date, nights: engine.nights, whoop: engine.whoopDays)
         let stepsUsual = Baselines.daily(.steps, before: n.date, nights: engine.nights, whoop: engine.whoopDays)
+        let hrUsual = Baselines.daily(.avgHR, before: n.date, nights: engine.nights, whoop: engine.whoopDays)
         if inProgress {
             UsualDayProgress(icon: "bolt.heart", name: "Strain so far", value: live?.strain ?? n.dayStrain,
                              usual: strainUsual, unit: "", decimals: 1)
@@ -122,6 +125,10 @@ struct TodayView: View {
                              usual: calUsual, unit: "kcal")
             UsualDayProgress(icon: "figure.walk", name: "Steps so far", value: (live?.steps ?? n.steps).map(Double.init),
                              usual: stepsUsual, unit: "")
+            // An average, not a total, but the day isn't over: shown next to your usual whole day, without a color.
+            MetricCard(icon: "heart.text.square", name: "Average heart rate so far", value: live?.avgHR ?? n.avgHR,
+                       unit: "bpm", base: hrUsual?.value, higherIsBetter: nil,
+                       baseLabel: hrUsual.map { $0.longTerm ? "WHOOP whole-day avg" : "usual whole day" })
         } else {
             MetricCard(icon: "bolt.heart", name: "Day strain", value: n.dayStrain, unit: "", base: strainUsual?.value,
                        decimals: 1, higherIsBetter: nil, baseLabel: strainUsual?.label)
@@ -129,6 +136,8 @@ struct TodayView: View {
                        higherIsBetter: nil, baseLabel: calUsual?.label)
             MetricCard(icon: "figure.walk", name: "Steps", value: n.steps.map(Double.init), unit: "",
                        base: stepsUsual?.value, higherIsBetter: true, baseLabel: stepsUsual?.label)
+            MetricCard(icon: "heart.text.square", name: "Average heart rate", value: n.avgHR, unit: "bpm",
+                       base: hrUsual?.value, higherIsBetter: false, baseLabel: hrUsual?.label)
         }
     }
 }

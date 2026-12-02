@@ -278,7 +278,7 @@ struct LiveView: View {
 
     /// Live heart rate; drag a finger across it to read the exact value and time.
     private var heartChart: some View {
-        let picked = Scrub.nearest(samples, to: heartSelection) { $0.t }
+        let picked = ChartScrub.nearest(samples, to: heartSelection) { $0.t }
         let lineColor = link.liveHR == nil ? Theme.red : zone.1
         return Chart {
             ForEach(samples) { s in
@@ -287,18 +287,12 @@ struct LiveView: View {
                     .foregroundStyle(lineColor)
             }
             if let p = picked {
-                RuleMark(x: .value("Selected", p.t))
-                    .foregroundStyle(Color.white.opacity(0.4))
-                    .annotation(position: .top, spacing: 2,
-                                overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                        ScrubBubble(value: "\(p.hr) bpm", time: p.t, seconds: true)
-                    }
-                PointMark(x: .value("Time", p.t), y: .value("HR", p.hr))
-                    .foregroundStyle(lineColor)
+                ScrubMarker(x: p.t, y: p.hr,
+                            text: p.t.formatted(.dateTime.hour().minute().second()) + " · \(p.hr) bpm", color: lineColor)
             }
         }
         .chartYScale(domain: .automatic(includesZero: false))
-        .chartXSelection(value: $heartSelection)
+        .chartScrub($heartSelection)
     }
 
     private var lastHour: some View {
@@ -427,7 +421,7 @@ struct MetricPanel: View {
     }
 
     private var chart: some View {
-        let picked = Scrub.nearest(metric.points, to: selection) { $0.date }
+        let picked = ChartScrub.nearest(metric.points, to: selection) { $0.date }
         return Chart {
             ForEach(metric.points) { p in
                 LineMark(x: .value("Time", p.date), y: .value(title, p.value))
@@ -445,18 +439,12 @@ struct MetricPanel: View {
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [1, 3]))
             }
             if let p = picked {
-                RuleMark(x: .value("Selected", p.date))
-                    .foregroundStyle(Color.white.opacity(0.4))
-                    .annotation(position: .top, spacing: 2,
-                                overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                        ScrubBubble(value: f(p.value) + " " + unit, time: p.date)
-                    }
-                PointMark(x: .value("Time", p.date), y: .value(title, p.value))
-                    .foregroundStyle(color)
+                ScrubMarker(x: p.date, y: p.value, text: ChartScrub.time(p.date) + " · " + f(p.value) + " " + unit,
+                            color: color)
             }
         }
         .chartYScale(domain: .automatic(includesZero: false))
-        .chartXSelection(value: $selection)
+        .chartScrub($selection)
     }
 
     private func box(_ name: String, _ value: String, color: Color? = nil) -> some View {
