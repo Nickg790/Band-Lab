@@ -23,9 +23,9 @@ struct AlarmConfig: Codable, Equatable {
     }
 
     enum Strength: Int, Codable, CaseIterable, Identifiable {
-        case gentle = 0, medium = 1, strong = 2
+        case gentle = 0, medium = 1, strong = 2, max = 3
         var id: Int { rawValue }
-        var name: String { ["Gentle", "Medium", "Strong"][rawValue] }
+        var name: String { ["Gentle", "Medium", "Strong", "Max"][rawValue] }
     }
 
     var enabled = false
@@ -116,21 +116,33 @@ struct AlarmConfig: Codable, Equatable {
 
     /// Eight waveform-effect bytes for the chosen style and strength (only effects the band plays).
     var effects: [UInt8] {
-        let s = strength.rawValue
+        let s = min(strength.rawValue, 2)
         let buzz: UInt8 = [50, 48, 47][s]                 // buzz 40 % / 80 % / 100 %
         let p = Self.pause
+        // Max: the strongest effects back to back with almost no gaps — one pass lasts ~6–8 s, so the band's 7
+        // repeats give close to a minute of near-continuous strong vibration (feels much stronger than 100 % with
+        // pauses).
+        if strength == .max {
+            switch style {
+            case .alert: return [16, 16, 16, p(150), 16, 16, 16, p(150)]
+            case .buzz:  return [47, 47, 47, 47, 47, 47, 47, 47]
+            case .pulse: return [16, p(200), 16, p(200), 16, p(200), 16, p(200)]
+            case .rise:  return [49, 48, 47, 47, 16, 16, 16, 16]
+            case .knock: return [47, p(100), 47, p(300), 16, p(100), 16, p(300)]
+            }
+        }
         switch style {
         case .alert:
             let e: UInt8 = [49, 15, 16][s]                // buzz 60 % / 750 ms alert / 1000 ms alert
-            return [e, p(500), e, p(500), e, p(900), 0, 0]
+            return [e, p(300), e, p(300), e, p(300), e, p(600)]
         case .buzz:
-            return [buzz, buzz, p(400), buzz, buzz, p(400), buzz, p(800)]
+            return [buzz, buzz, buzz, p(300), buzz, buzz, buzz, p(500)]
         case .pulse:
-            return [buzz, p(250), buzz, p(250), buzz, p(250), buzz, p(900)]
+            return [buzz, p(200), buzz, p(200), buzz, p(200), buzz, p(600)]
         case .rise:                                        // soft → chosen strength
-            return [50, p(500), 49, p(500), 48, p(500), buzz, buzz]
+            return [50, p(300), 49, p(300), 48, p(300), buzz, buzz]
         case .knock:
-            return [buzz, p(120), buzz, p(900), buzz, p(120), buzz, p(900)]
+            return [buzz, p(120), buzz, p(600), buzz, p(120), buzz, p(600)]
         }
     }
 

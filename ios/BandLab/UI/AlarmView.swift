@@ -671,7 +671,7 @@ struct ExtraAlarmSection: View {
             Toggle("Band vibration", isOn: $useBand)
             Toggle("iPhone alarm (rings even on silent)", isOn: $usePhone)
             HStack {
-                Button("In 2 min") { set(Date().addingTimeInterval(120)) }.buttonStyle(.bordered)
+                Button("In 1 min") { set(Date().addingTimeInterval(65)) }.buttonStyle(.bordered)
                 Button("In 5 min") { set(Date().addingTimeInterval(300)) }.buttonStyle(.bordered)
                 Spacer()
                 Button("Set") { set(nextOccurrence(time)) }.buttonStyle(.borderedProminent)
@@ -684,7 +684,7 @@ struct ExtraAlarmSection: View {
                 phoneNote = "iPhone alarm cancelled"
             }
         } header: { Text("Extra alarm (not the wake-up alarm)") } footer: {
-            Text("A plain one-time alarm — no steps, no anti-snooze, and it doesn't touch your wake-up alarm. Use it to test that the band and iPhone alarms really go off: set one for 2 minutes from now and wait.")
+            Text("A plain one-time alarm — no steps, no anti-snooze, and it doesn't touch your wake-up alarm. Use it to test that the band and iPhone alarms really go off: set one for 1 minute from now and wait.")
         }
     }
 
@@ -698,10 +698,10 @@ struct ExtraAlarmSection: View {
     }
 
     private func set(_ date: Date) {
-        let d = max(date, Date().addingTimeInterval(70))
+        let d = max(date, Date().addingTimeInterval(62))
         time = d
         let cfg = AlarmConfig.current
-        if useBand { link.setExtraAlarm(at: d, effects: cfg.effects, seconds: min(60, cfg.durationSeconds)) }
+        if useBand { link.setExtraAlarm(at: d, effects: cfg.effects, seconds: cfg.durationSeconds) }
         if usePhone {
             phoneNote = "Setting the iPhone alarm…"
             WakeGuard.shared.setExtraPhoneAlarm(at: d) { note in DispatchQueue.main.async { phoneNote = note } }
