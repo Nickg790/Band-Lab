@@ -171,6 +171,14 @@ final class BandLink: NSObject, ObservableObject {
     /// Ring the armed band alarm right now (RUN_ALARM).
     func ringBandAlarmNow() { q.async { self.send(.runAlarm, [2, Self.alarmSlot]) } }
 
+    /// Turn the band's alarm off (DISABLE_ALARM, all slots) without changing the saved settings — e.g. smart wake
+    /// already got you up, so the alarm at the set time must not ring again today.
+    func disableBandAlarm() { q.async { self.send(.disableAlarm, [2, 0xFF]) } }
+
+    /// Forget which alarm was last armed, so the next sync re-arms the saved alarm even if nothing changed
+    /// (used after a rehearsal borrowed the band's alarm slot).
+    func forgetArmedAlarm() { q.async { self.armedKey = "" } }
+
     /// Ask for fresh history now (respects an in-progress sync).
     func requestSync() { q.async { self.startSync(force: true) } }
 
