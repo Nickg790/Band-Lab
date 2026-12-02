@@ -43,6 +43,8 @@ final class Engine: ObservableObject {
             computed.forEach(Store.shared.saveNight)
             Store.shared.prune(keepDays: Settings.rawRetentionDays)
             let all = Store.shared.nights()
+            // Morning summary notification once a new main night is scored (also when BLE-woken in the background).
+            MorningSummary.check(nights: all, dataUntil: records.last.map { Int($0.0.unix) })
             DispatchQueue.main.async {
                 self.nights = all.filter { $0.isNap != true }
                 self.naps = all.filter { $0.isNap == true }
