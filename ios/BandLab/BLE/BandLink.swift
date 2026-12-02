@@ -279,16 +279,26 @@ final class BandLink: NSObject, ObservableObject {
 
     /// A plain one-off alarm on the band's slot 2: rings by itself at `date` with these effects for `seconds`.
     func setExtraAlarm(at date: Date, effects: [UInt8], seconds: Int) {
-        q.async {
-            guard self.dataChannel else { self.publish { self.extraAlarmNote = "Band not connected" }; return }
-            let e = Array((effects + [UInt8](repeating: 0, count: 8)).prefix(8))
-            let t = UInt32(Int(date.timeIntervalSince1970) + self.clockOffset)
-            let time: [UInt8] = [UInt8(t & 0xFF), UInt8(t >> 8 & 0xFF), UInt8(t >> 16 & 0xFF), UInt8(t >> 24)]
-            self.extraPending = true
-            self.send(.setAlarm, [4, 2] + time + [0, 0] + e + [0, 0, 7, UInt8(max(5, min(250, seconds)))] + [0])
-            self.q.asyncAfter(deadline: .now() + 1) { self.extraPending = true; self.send(.getAlarm, [4, 2]) }
-            self.publish { self.extraAlarmNote = "Setting the band for \(Self.dayTime.string(from: date))…" }
-        }
+        q.async { self.sendExtraAlarm(at: date, effects: effects, seconds: seconds) }
+    }
+
+    private func sendExtraAlarm(at date: Date, effects: [UInt8], seconds: Int) {
+        guard dataChannel else { publish { self.extraAlarmNote = "Band not connected" }; return }
+        var body: [UInt8] = [4, 2]
+        let t = UInt32(Int(date.timeIntervalSince1970) + clockOffset)
+        body.append(UInt8(t & 0xFF))
+        body.append(UInt8((t >> 8) & 0xFF))
+        body.append(UInt8((t >> 16) & 0xFF))
+        body.append(UInt8(t >> 24))
+        body.append(contentsOf: [0, 0])
+        for i in 0..<8 { body.append(i < effects.count ? effects[i] : 0) }
+        let secs = UInt8(max(5, min(250, seconds)))
+        body.append(contentsOf: [0, 0, 7, secs, 0])
+        extraPending = true
+        send(.setAlarm, body)
+        q.asyncAfter(deadline: .now() + 1) { self.extraPending = true; self.send(.getAlarm, [4, 2]) }
+        let when = Self.dayTime.string(from: date)
+        publish { self.extraAlarmNote = "Setting the band for \(when)…" }
     }
 
     func cancelExtraAlarm() {
