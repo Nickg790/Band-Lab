@@ -19,6 +19,7 @@ struct LiveStrainPanel: View {
                 tile("Steps", day?.steps.map { "\($0)" } ?? "–")
                 tile("Avg HR", day?.avgHR.map { String(format: "%.0f", $0) } ?? "–")
             }
+            WorkoutControls()
             if let z = day?.zoneMinutes { ZoneBars(minutes: z) }
             Text(StrainScale.explanation).font(.footnote).foregroundStyle(.secondary)
             if let u = day?.updated {

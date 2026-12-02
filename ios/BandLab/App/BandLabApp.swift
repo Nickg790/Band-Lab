@@ -7,6 +7,15 @@ struct BandLabApp: App {
     @StateObject private var tracker = DayTracker.shared
     @Environment(\.scenePhase) private var phase
 
+    init() {
+        // Background services: each hooks into .bandTick / .bandSynced / .bandEvent itself.
+        Notifier.requestPermission()
+        BedtimeCheck.shared.start()
+        BandAlerts.shared.start()
+        WidgetBridge.shared.start()
+        CloudBackup.shared.start()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
