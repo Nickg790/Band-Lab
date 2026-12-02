@@ -145,6 +145,7 @@ struct RecoveryDetail: View {
 struct SleepDetail: View {
     let night: Night?
     let prior: [Night]
+    @EnvironmentObject var engine: Engine
     @StateObject private var series = SeriesLoader()
 
     var body: some View {
@@ -203,6 +204,14 @@ struct SleepDetail: View {
                     Section {
                         Text("Sleep stages (an estimate) appear for nights scored with band data after this update.")
                             .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if let last = RoomCheck.lastNight(nights: engine.nights.filter { $0.onset <= n.onset }, whoop: engine.whoopDays) {
+                    Section("Room check") {
+                        Text(RoomCheck.lastNightText(last.0, last.1)).font(.subheadline)
+                        if let f = RoomCheck.finding(nights: engine.nights, whoop: engine.whoopDays) {
+                            Text(RoomCheck.findingText(f)).font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 if let checked = n.rhythmCheckedMin {

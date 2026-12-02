@@ -129,6 +129,9 @@ struct VO2Detail: View {
                 .frame(maxWidth: .infinity)
                 .listRowBackground(Color.clear)
             }
+            Section {
+                NavigationLink { FitnessAgeView() } label: { FitnessAgeRow() }
+            }
             Section("What it is") {
                 Text(Fitness.explanation).font(.subheadline)
             }

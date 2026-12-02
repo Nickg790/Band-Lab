@@ -51,6 +51,11 @@ struct TrendsView: View {
                     }
                     .pickerStyle(.segmented)
                     RecoveryCalendar(recoveryByDay: recoveryByDay)
+                    NavigationLink { FitnessAgeView() } label: {
+                        FitnessAgeRow().padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
                     chart("Recovery", "%", points(\.recovery, \.recovery), color: Theme.recovery)
                     chart("HRV", "ms", points(\.hrv, \.hrv))
                     chart("Resting heart rate", "bpm", points(\.rhr, \.rhr))
