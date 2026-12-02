@@ -68,8 +68,40 @@ struct TrendsView: View {
         .task { WeeklyReportNotifier.refresh() }
     }
 
-    @ViewBuilder
     private func chart(_ title: String, _ unit: String, _ pts: [Point], color: ((Double?) -> Color)? = nil) -> some View {
+        TrendChartCard(title: title, unit: unit, pts: pts, color: color, smallDots: range > 90)
+    }
+}
+
+/// One trend card: title + latest value, and a line chart you can scrub with a thumb to read any day's value.
+private struct TrendChartCard: View {
+    let title: String
+    let unit: String
+    let pts: [TrendsView.Point]
+    let color: ((Double?) -> Color)?
+    let smallDots: Bool
+    @State private var scrubX: Date?
+
+    private func format(_ v: Double) -> String {
+        switch unit {
+        case "": return String(format: "%.1f", v)          // strain keeps its decimal
+        case "%": return String(format: "%.0f%%", v)
+        default: return String(format: "%.0f %@", v, unit)
+        }
+    }
+
+    /// "Tue Dec 2 · 62%" (imported WHOOP history days are marked as such).
+    private func label(_ p: TrendsView.Point) -> String {
+        let text = ChartScrub.day(p.date) + " · " + format(p.value)
+        return p.source == "Band" ? text : text + " · WHOOP"
+    }
+
+    private func dotColor(_ p: TrendsView.Point) -> Color {
+        if let color { return color(p.value) }
+        return p.source == "Band" ? Theme.accent : Color.gray
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title).font(.headline)
@@ -79,18 +111,25 @@ struct TrendsView: View {
             if pts.isEmpty {
                 Text("No data in this range").font(.footnote).foregroundStyle(.secondary).frame(height: 120)
             } else {
-                Chart(pts) { p in
-                    LineMark(x: .value("Date", p.date), y: .value(title, p.value))
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(by: .value("Source", p.source))
-                    if let color {
-                        PointMark(x: .value("Date", p.date), y: .value(title, p.value))
-                            .symbolSize(range <= 90 ? 30 : 12)
-                            .foregroundStyle(color(p.value))
+                let picked = ChartScrub.nearest(pts, to: scrubX) { $0.date }
+                Chart {
+                    ForEach(pts) { p in
+                        LineMark(x: .value("Date", p.date), y: .value(title, p.value))
+                            .interpolationMethod(.monotone)
+                            .foregroundStyle(by: .value("Source", p.source))
+                        if let color {
+                            PointMark(x: .value("Date", p.date), y: .value(title, p.value))
+                                .symbolSize(smallDots ? 12 : 30)
+                                .foregroundStyle(color(p.value))
+                        }
+                    }
+                    if let p = picked {
+                        ScrubMarker(x: p.date, y: p.value, text: label(p), color: dotColor(p))
                     }
                 }
                 .chartForegroundStyleScale(["WHOOP history": Color.gray, "Band": Theme.accent])
                 .chartYScale(domain: .automatic(includesZero: false))
+                .chartScrub($scrubX)
                 .frame(height: 150)
             }
         }

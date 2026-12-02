@@ -26,16 +26,27 @@ final class SeriesLoader: ObservableObject {
     }
 }
 
+/// Per-minute heart-rate line; drag a thumb across it to read the exact bpm at a time ("03:14 · 51 bpm").
 struct HRChart: View {
     let points: [HRPoint]
     var color: Color = Theme.red
+    @State private var scrubX: Date?
+
     var body: some View {
-        Chart(points) { p in
-            LineMark(x: .value("Time", p.date), y: .value("bpm", p.hr))
-                .interpolationMethod(.monotone)
-                .foregroundStyle(color)
+        let picked = ChartScrub.nearest(points, to: scrubX) { $0.date }
+        Chart {
+            ForEach(points) { p in
+                LineMark(x: .value("Time", p.date), y: .value("bpm", p.hr))
+                    .interpolationMethod(.monotone)
+                    .foregroundStyle(color)
+            }
+            if let p = picked {
+                ScrubMarker(x: p.date, y: p.hr, text: ChartScrub.time(p.date) + String(format: " · %.0f bpm", p.hr),
+                            color: color)
+            }
         }
         .chartYScale(domain: .automatic(includesZero: false))
+        .chartScrub($scrubX)
         .frame(height: 170)
         .overlay { if points.isEmpty { ProgressView() } }
     }

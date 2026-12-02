@@ -21,15 +21,31 @@ enum StageStyle {
 }
 
 /// Hypnogram: one bar per stage run, Awake on top, Deep at the bottom.
+/// Drag a thumb across it to read the stage at a time ("03:14 · Deep").
 struct HypnogramChart: View {
     let segments: [SleepStages.Segment]
+    @State private var scrubX: Date?
+
+    /// The stage run under the finger (or the closest one when the finger is past either end).
+    private func segment(at x: Date) -> SleepStages.Segment? {
+        segments.first { $0.start <= x && x < $0.end }
+            ?? ChartScrub.nearest(segments, to: x) { $0.start <= x ? $0.end : $0.start }
+    }
 
     var body: some View {
-        Chart(segments) { s in
-            RectangleMark(xStart: .value("Start", s.start), xEnd: .value("End", s.end),
-                          y: .value("Stage", s.name), height: 16)
-                .foregroundStyle(StageStyle.color(s.stage))
-                .cornerRadius(2)
+        let picked = scrubX.flatMap { segment(at: $0) }
+        Chart {
+            ForEach(segments) { s in
+                RectangleMark(xStart: .value("Start", s.start), xEnd: .value("End", s.end),
+                              y: .value("Stage", s.name), height: 16)
+                    .foregroundStyle(StageStyle.color(s.stage))
+                    .cornerRadius(2)
+            }
+            if let s = picked, let x = scrubX {
+                // The time is where the finger is (clamped to the night); the stage is the run covering it.
+                let t = min(max(x, s.start), s.end)
+                ScrubMarker(x: t, y: s.name, text: ChartScrub.time(t) + " · " + s.name, color: StageStyle.color(s.stage))
+            }
         }
         .chartYScale(domain: ["Awake", "REM", "Light", "Deep"])
         .chartXAxis {

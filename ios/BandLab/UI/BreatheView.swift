@@ -9,6 +9,8 @@ struct BreatheView: View {
     @AppStorage("breathe.pace") private var pace = 6.0
     @AppStorage("breathe.minutes") private var minutes = 2
     @State private var visible = false
+    /// Seconds into the session under the thumb while scrubbing the HRV chart.
+    @State private var hrvScrubX: Double?
     /// Opened from the Live tab, which keeps live mode on itself: don't switch it off when going back there
     /// (the two screens' appear/disappear calls can arrive in either order).
     var keepLiveOnExit = false
@@ -119,12 +121,19 @@ struct BreatheView: View {
             if points.isEmpty {
                 Text("Waiting for beat-to-beat data…").font(.footnote).foregroundStyle(.secondary).frame(height: 140)
             } else {
-                Chart(points) { s in
-                    LineMark(x: .value("Seconds", s.t), y: .value("HRV", s.hrv ?? 0))
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(Theme.accent)
+                let picked = ChartScrub.nearest(points, to: hrvScrubX) { $0.t }
+                Chart {
+                    ForEach(points) { s in
+                        LineMark(x: .value("Seconds", s.t), y: .value("HRV", s.hrv ?? 0))
+                            .interpolationMethod(.monotone)
+                            .foregroundStyle(Theme.accent)
+                    }
+                    if let s = picked, let hrv = s.hrv {
+                        ScrubMarker(x: s.t, y: hrv, text: ChartScrub.elapsed(s.t) + String(format: " · %.0f ms", hrv))
+                    }
                 }
                 .chartYScale(domain: .automatic(includesZero: false))
+                .chartScrub($hrvScrubX)
                 .chartXAxis {
                     AxisMarks { v in
                         AxisGridLine()
