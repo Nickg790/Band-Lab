@@ -253,4 +253,25 @@ final class Store {
             sum + ((try? FileManager.default.attributesOfItem(atPath: p)[.size] as? Int64) ?? 0)
         }
     }
+
+    // MARK: backup
+
+    /// Writes a consistent, compacted copy of the whole database to `dest` (replaced if it exists) with
+    /// `VACUUM INTO`. It uses its own short-lived connection: in WAL mode that reads one snapshot while the app keeps
+    /// writing, so the store queue (and the Bluetooth sync that writes through it) is never blocked.
+    /// Returns nil on success, otherwise SQLite's error message.
+    func backup(to dest: URL) -> String? {
+        try? FileManager.default.removeItem(at: dest)          // VACUUM INTO refuses to overwrite a file
+        var conn: OpaquePointer?
+        defer { sqlite3_close(conn) }
+        guard sqlite3_open_v2(url.path, &conn, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
+            return conn.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot open the database"
+        }
+        sqlite3_busy_timeout(conn, 10_000)
+        let path = dest.path.replacingOccurrences(of: "'", with: "''")
+        guard sqlite3_exec(conn, "VACUUM INTO '\(path)'", nil, nil, nil) == SQLITE_OK else {
+            return String(cString: sqlite3_errmsg(conn))
+        }
+        return nil
+    }
 }
