@@ -122,9 +122,9 @@ struct AlarmView: View {
             // Emergency off (only when there's a morning to turn off)
             if wake.canTurnOffThisMorning {
                 Section {
-                    HoldToTurnOff { wake.turnOffThisMorning() }
+                    EmergencyOff()
                 } header: { Text("Emergency") } footer: {
-                    Text("For sick days or if the step count isn't working: hold for 5 seconds to stop the alarm, the buzzing and the iPhone alarms for this morning only. Tomorrow's alarm stays on.")
+                    Text("For sick days or if the step count isn't working. While the alarm is ringing it stays locked for the first \(WakeGuard.emergencyLockMinutes) minutes, then needs a \(Int(WakeGuard.emergencyHoldSeconds))-second hold — too much effort to do half-asleep. It stops everything for this morning only; tomorrow's alarm stays on.")
                 }
             }
 
@@ -186,6 +186,7 @@ struct AlarmView: View {
             RehearsalSection(alarm: alarm)
         }
         .navigationTitle("Alarm")
+        .onAppear { WakeGuard.shared.requestMotionPermission() }
         .onChange(of: alarm) { _, a in
             AlarmConfig.current = a
             link.armAlarm(force: true)
@@ -309,7 +310,8 @@ struct ReadinessRows: View {
 
 /// Emergency control: press and hold for 5 seconds to turn the alarm off for this morning.
 struct HoldToTurnOff: View {
-    var label = "Hold 5 s to turn off for this morning"
+    var seconds: Double = 5
+    var label: String? = nil
     let action: () -> Void
     @State private var holding = false
 
@@ -319,7 +321,7 @@ struct HoldToTurnOff: View {
                 Capsule().fill(Theme.red.opacity(0.55))
                     .frame(width: holding ? g.size.width : 0)
             }
-            Text(holding ? "Keep holding…" : label)
+            Text(holding ? "Keep holding…" : (label ?? "Hold \(Int(seconds)) s to turn off for this morning"))
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity)
         }
@@ -327,11 +329,11 @@ struct HoldToTurnOff: View {
         .background(Theme.card, in: Capsule())
         .overlay(Capsule().stroke(Theme.red.opacity(0.7), lineWidth: 1))
         .contentShape(Capsule())
-        .onLongPressGesture(minimumDuration: 5, maximumDistance: 60, perform: {
+        .onLongPressGesture(minimumDuration: seconds, maximumDistance: 60, perform: {
             holding = false
             action()
         }, onPressingChanged: { pressing in
-            withAnimation(pressing ? .linear(duration: 5) : .easeOut(duration: 0.2)) { holding = pressing }
+            withAnimation(pressing ? .linear(duration: seconds) : .easeOut(duration: 0.2)) { holding = pressing }
         })
         .accessibilityLabel("Emergency: turn the alarm off for this morning")
         .accessibilityAction { action() }
@@ -531,7 +533,7 @@ struct WakeUpView: View {
                     ringing(target: target, now: ctx.date)
                 }
                 Spacer()
-                HoldToTurnOff { wake.turnOffThisMorning() }
+                EmergencyOff(now: ctx.date)
                     .padding(.horizontal, 30)
                 Text("Emergency only — sick day, or the step count isn't working.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -560,6 +562,8 @@ struct WakeUpView: View {
             .frame(width: 230, height: 230)
             Text("\(wake.stepsSinceAlarm) of \(target) steps — keep walking")
                 .font(.headline)
+            Text("Band \(wake.bandSteps) · iPhone \(wake.phoneSteps) — the higher one counts")
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             if wake.pausedUntil > now {
                 Text("Paused by double-tap until " + wake.pausedUntil.formatted(date: .omitted, time: .shortened))
                     .font(.footnote).foregroundStyle(Theme.yellow)
@@ -578,6 +582,26 @@ struct WakeUpView: View {
             Text("Stay up: \(left) min left").font(.title2.weight(.semibold)).monospacedDigit()
             Text("Sitting and moving around is fine. Lying still for \(wake.isRehearsing ? WakeGuard.rehearsalStillMinutes : WakeGuard.stillMinutes) minutes, like in bed, brings the alarm back.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary).padding(.horizontal, 30)
+        }
+    }
+}
+
+/// Emergency off with the morning lock: locked for the first minutes of a ringing alarm, then a long hold.
+/// Before the alarm (e.g. the night before) a short hold skips tomorrow morning.
+struct EmergencyOff: View {
+    @ObservedObject private var wake = WakeGuard.shared
+    var now = Date()
+
+    var body: some View {
+        if wake.emergencyLocked, let unlock = wake.emergencyUnlockAt {
+            Label("Emergency off unlocks at " + unlock.formatted(date: .omitted, time: .shortened), systemImage: "lock.fill")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(Theme.card, in: Capsule())
+        } else if wake.ringing || wake.watching {
+            HoldToTurnOff(seconds: WakeGuard.emergencyHoldSeconds) { wake.turnOffThisMorning() }
+        } else {
+            HoldToTurnOff(seconds: 5, label: "Hold 5 s to skip the next morning") { wake.turnOffThisMorning() }
         }
     }
 }

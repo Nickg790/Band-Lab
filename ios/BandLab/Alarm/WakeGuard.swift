@@ -1,4 +1,5 @@
 import Combine
+import CoreMotion
 import Foundation
 import SwiftUI
 import Whoop5Protocol
@@ -58,6 +59,17 @@ final class WakeGuard: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     private var current: Phase = .idle
     @Published private(set) var stepsSinceAlarm = 0
+    /// Where the steps came from (the higher one counts): the band (via history sync, can lag ~1 min) and the
+    /// iPhone's own motion chip (real time, when the phone is in your hand or pocket).
+    @Published private(set) var bandSteps = 0
+    @Published private(set) var phoneSteps = 0
+    /// When the emergency off becomes available this morning (10 min after the alarm started ringing).
+    @Published private(set) var emergencyUnlockAt: Date?
+    static let emergencyLockMinutes = 10
+    static let emergencyHoldSeconds: Double = 20
+    private let pedometer = CMPedometer()
+    private var phoneStepsLocal = 0                // Bluetooth-queue copy
+    private var morningStart: Date?
     @Published private(set) var phoneBackupNote = ""
     @Published private(set) var pausedUntil = Date.distantPast
     /// The rehearsal in progress, or the last one's results (nil = none since launch).
@@ -176,7 +188,8 @@ final class WakeGuard: ObservableObject {
         }
         if isRinging || watching { deferredFire = fire; return }
         current = .waiting(fire)
-        publish { self.phase = .waiting(fire); self.stepsSinceAlarm = 0; self.smartWakeNote = nil }
+        morningStart = nil
+        publish { self.phase = .waiting(fire); self.stepsSinceAlarm = 0; self.smartWakeNote = nil; self.emergencyUnlockAt = nil }
         UserDefaults.standard.set(fire, forKey: "wakeFire")
         if config.phoneBackup { schedulePhoneBackups(fire: fire, offsets: Self.offsets(config)) } else { cancelPhoneBackups() }
     }
@@ -276,6 +289,7 @@ final class WakeGuard: ObservableObject {
         if rehearsing && now > rehearsalDeadline { endRehearsal(outcome: "Timed out after 20 min"); return }
         switch current {
         case let .waiting(at) where now >= at:
+            startMorning(at)
             current = .ringing(at)
             publish { self.phase = .ringing(at) }
             if rehearsing { updateReport { $0.ringingSince = at } }
@@ -298,11 +312,16 @@ final class WakeGuard: ObservableObject {
                 lastBuzz = now
                 link.ringPattern(config)
             }
-            if now.timeIntervalSince(lastStepCheck) > 30 {
+            if now.timeIntervalSince(lastStepCheck) > 15 {
                 lastStepCheck = now
-                let steps = Self.steps(since: since)
-                publish { self.stepsSinceAlarm = steps }
-                if steps >= config.stepsToDismiss { confirmUp(reason: "\(steps) steps") }
+                let band = Self.steps(since: since)
+                queryPhoneSteps(since: since)
+                let phone = phoneStepsLocal
+                let steps = max(band, phone)
+                publish { self.stepsSinceAlarm = steps; self.bandSteps = band; self.phoneSteps = phone }
+                if steps >= config.stepsToDismiss {
+                    confirmUp(reason: "\(steps) steps (band \(band), iPhone \(phone))")
+                }
             }
         case let .watching(until):
             if now > until { finish(); return }
@@ -310,10 +329,12 @@ final class WakeGuard: ObservableObject {
                 lastRelapseCheck = now
                 if lyingStill(minutes: rehearsing ? Self.rehearsalStillMinutes : Self.stillMinutes) {
                     link.noteFromGuard("wake guard: lying still — ringing again")
-                    current = .ringing(now)
+                    startMorning(now)
+        current = .ringing(now)
                     lastBuzz = now
                     lastStepCheck = Date.distantPast
-                    publish { self.phase = .ringing(now); self.stepsSinceAlarm = 0 }
+                    phoneStepsLocal = 0
+                    publish { self.phase = .ringing(now); self.stepsSinceAlarm = 0; self.bandSteps = 0; self.phoneSteps = 0 }
                     link.ringPattern(config)
                     if rehearsing {
                         updateReport { $0.watch = "Caught you lying still — it rang again ✓"; $0.upReason = nil }
@@ -325,6 +346,39 @@ final class WakeGuard: ObservableObject {
             }
         default:
             break
+        }
+    }
+
+    /// Starts this morning's clock for the emergency lock.
+    private func startMorning(_ at: Date) {
+        guard morningStart == nil else { return }
+        morningStart = at
+        phoneStepsLocal = 0
+        let unlock = at.addingTimeInterval(rehearsing ? 30 : TimeInterval(Self.emergencyLockMinutes * 60))
+        publish { self.emergencyUnlockAt = unlock; self.bandSteps = 0; self.phoneSteps = 0 }
+    }
+
+    /// Steps the iPhone itself counted since `since` (Core Motion keeps counting even while apps are suspended).
+    private func queryPhoneSteps(since: Date) {
+        guard CMPedometer.isStepCountingAvailable() else { return }
+        pedometer.queryPedometerData(from: since, to: Date()) { [weak self] data, _ in
+            guard let self, let n = data?.numberOfSteps.intValue else { return }
+            BandLink.shared.onBLEQueue { self.phoneStepsLocal = max(self.phoneStepsLocal, n) }
+        }
+    }
+
+    /// Asks for Motion & Fitness permission once (needed for the iPhone step count), e.g. when the alarm is set up.
+    func requestMotionPermission() {
+        guard CMPedometer.isStepCountingAvailable() else { return }
+        pedometer.queryPedometerData(from: Date().addingTimeInterval(-60), to: Date()) { _, _ in }
+    }
+
+    /// The emergency off is locked during the first minutes of a ringing morning.
+    var emergencyLocked: Bool {
+        guard let unlock = emergencyUnlockAt else { return false }
+        switch current {
+        case .ringing, .watching: return Date() < unlock
+        default: return false
         }
     }
 
@@ -463,6 +517,7 @@ final class WakeGuard: ObservableObject {
         guard now < at else { return }                        // never later than the set time: the band rings then
         let config = AlarmConfig.current
         smartFiredFor = at
+        startMorning(now)
         current = .ringing(now)
         lastBuzz = now
         lastStepCheck = .distantPast
@@ -511,6 +566,7 @@ final class WakeGuard: ObservableObject {
         publish {
             self.rehearsal = RehearsalReport(started: now, fire: fire)
             self.phase = .waiting(fire); self.stepsSinceAlarm = 0; self.pausedUntil = .distantPast; self.smartWakeNote = nil
+            self.emergencyUnlockAt = nil
             // Follow the band's reply to the rehearsal alarm.
             self.noteWatch = BandLink.shared.$alarmNote.sink { [weak self] note in
                 guard let self, var r = self.rehearsal, r.running, !r.bandArmed, r.bandRang == nil else { return }
@@ -550,6 +606,7 @@ final class WakeGuard: ObservableObject {
     /// Emergency off (press and hold 5 s): no more buzzing or iPhone alarms this morning — for sick days or a broken
     /// step count. If the band's alarm hasn't rung yet this morning it is turned off for today; tomorrow's is armed.
     func turnOffThisMorning() {
+        if emergencyLocked { return }
         if rehearsing { endRehearsal(outcome: "Turned off with the emergency control"); return }
         let config = AlarmConfig.current
         var pendingSet: Date?                       // this morning's set time, if it's still to come

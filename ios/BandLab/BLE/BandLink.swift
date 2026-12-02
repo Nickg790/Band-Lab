@@ -158,6 +158,9 @@ final class BandLink: NSObject, ObservableObject {
 
     func noteFromGuard(_ s: String) { q.async { self.note(s) } }
 
+    /// Run a block on the Bluetooth queue (where the wake guard's state lives).
+    func onBLEQueue(_ block: @escaping () -> Void) { q.async(execute: block) }
+
     /// Vibrate the band now with up to 8 waveform effects (buzz 47-50, alerts 15/16; a byte with the top bit set is a
     /// pause of (value & 0x7F) × 10 ms), repeated `loops` times (1-6). Safe to call from any thread.
     func buzz(effects: [UInt8], loops: UInt8 = 1) {
@@ -315,7 +318,7 @@ final class BandLink: NSObject, ObservableObject {
 
     private func startSync(force: Bool = false) {
         guard dataChannel, !syncing else { return }
-        let interval: TimeInterval = (liveWanted || WakeGuard.shared.active) ? 60 : 15 * 60   // every minute while Live is open or waking you
+        let interval: TimeInterval = WakeGuard.shared.ringing ? 20 : (liveWanted || WakeGuard.shared.active) ? 60 : 15 * 60   // every minute while Live is open or waking you
         if !force && Date().timeIntervalSince(lastSyncAttempt) < interval { return }
         syncing = true
         syncStarted = Date()
@@ -365,7 +368,12 @@ final class BandLink: NSObject, ObservableObject {
         }
         if syncing {
             let idle = Date().timeIntervalSince(lastHistoryFrame)
-            if recordsThisSync == 0 && Date().timeIntervalSince(syncStarted) > 25 { finishSync(complete: false) }
+            if recordsThisSync == 0 && Date().timeIntervalSince(syncStarted) > 25 {
+                // Nothing came back. Right after a good sync that just means "nothing new yet" — only call it the
+                // WHOOP data lock when there hasn't been a successful sync for a while.
+                let recent = (lastSync.map { Date().timeIntervalSince($0) < 15 * 60 } ?? false)
+                finishSync(complete: recent)
+            }
             else if idle > 30 { finishSync(complete: true) }   // link went quiet: keep what we have, retry later
         } else {
             startSync()

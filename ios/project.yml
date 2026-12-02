@@ -24,6 +24,7 @@ targets:
         UILaunchScreen: {}
         UIBackgroundModes: [bluetooth-central]
         NSBluetoothAlwaysUsageDescription: Band Lab connects to your band to read heart rate, sleep and recovery data.
+        NSMotionUsageDescription: Band Lab counts your steps with the iPhone too, so the wake-up alarm stops as soon as you're walking.
         NSAlarmKitUsageDescription: Band Lab sets backup wake-up alarms on your iPhone so you never oversleep if the band alarm is missed.
         NSSupportsLiveActivities: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
