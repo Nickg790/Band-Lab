@@ -236,7 +236,13 @@ final class Store {
     /// Deletes raw records and live seconds older than `days`; summaries stay. Returns the file size afterwards.
     @discardableResult
     func prune(keepDays days: Int) -> Int64 {
-        let cutoff = Int(Date().timeIntervalSince1970) - days * 86_400
+        var cutoff = Int(Date().timeIntervalSince1970) - days * 86_400
+        // Never delete raw data the backup hasn't archived yet (when a backup folder is set), up to a hard limit of
+        // 60 days so a broken/full cloud folder can't fill the phone.
+        if let archived = Store.rawArchivedThrough {
+            let hardLimit = Int(Date().timeIntervalSince1970) - 60 * 86_400
+            cutoff = min(cutoff, max(archived, hardLimit))
+        }
         queue.sync {
             run("DELETE FROM raw_chunks WHERE end < ?", [cutoff])
             run("DELETE FROM live_hr WHERE unix < ?", [cutoff])
@@ -245,6 +251,28 @@ final class Store {
             exec("PRAGMA wal_checkpoint(TRUNCATE)")
         }
         return fileSize()
+    }
+
+    /// End (unix s) of the raw data already archived to the backup folder; nil when no backup folder is set.
+    static var rawArchivedThrough: Int? {
+        guard UserDefaults.standard.data(forKey: "backup.bookmark") != nil else { return nil }
+        return UserDefaults.standard.object(forKey: "backup.rawThrough") as? Int ?? 0
+    }
+
+    /// Compressed raw chunks that start in [from, to), oldest first: (start, end, frame count, zlib blob).
+    func rawChunks(from: Int, to: Int) -> [(start: Int, end: Int, n: Int, data: [UInt8])] {
+        queue.sync {
+            rows("SELECT start, end, n, data FROM raw_chunks WHERE start >= ? AND start < ? ORDER BY start", [from, to]) {
+                (Int(sqlite3_column_int64($0, 0)), Int(sqlite3_column_int64($0, 1)), Int(sqlite3_column_int64($0, 2)),
+                 Store.blob($0, 3))
+            }
+        }
+    }
+
+    /// Oldest raw data still on the phone (unix s), if any.
+    func oldestRaw() -> Int? {
+        queue.sync { rows("SELECT MIN(start) FROM raw_chunks WHERE start IS NOT NULL") { s -> Int? in
+            sqlite3_column_type(s, 0) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(s, 0)) }.first ?? nil }
     }
 
     func fileSize() -> Int64 {

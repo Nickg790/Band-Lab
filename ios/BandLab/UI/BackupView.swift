@@ -40,7 +40,7 @@ struct BackupView: View {
                     }
                 }
             } header: { Text("Status") } footer: {
-                Text("Once a day Band Lab saves bandlab-YYYY-MM-DD.sqlite (the whole database) and nights.csv (one row per night, for spreadsheets). Only the newest \(CloudBackup.keepCopies) copies are kept (each one contains all your history), so it uses at most about 150 MB. If saving fails, for example the cloud is full, you'll see the reason here. Backups run when the app opens or in the background while the band is connected.")
+                Text("Once a day Band Lab saves bandlab-YYYY-MM-DD.sqlite (the whole database) and nights.csv (one row per night, for spreadsheets). Only the newest \(CloudBackup.keepCopies) database copies are kept (each contains all your nightly results ever). Your raw second-by-second band data is archived permanently in the raw folder, one small file per day (about 3 MB, ~90 MB a month), and the phone never deletes raw data until it's safely archived. If saving fails, for example the cloud is full, you'll see the reason here. Backups run when the app opens or in the background while the band is connected.")
             }
         }
         .navigationTitle("Backup")

@@ -8,8 +8,12 @@ import UIKit
 /// app comes to the foreground) it writes:
 ///  - `bandlab-YYYY-MM-DD.sqlite`: a consistent copy of the whole database (`Store.backup(to:)`, `VACUUM INTO`);
 ///  - `nights.csv`: one row per night/nap with every numeric field, for spreadsheets.
-/// The newest 3 database copies are kept, older ones are deleted (each copy already holds all history, so 3 is plenty
-/// and keeps the folder small: roughly 50 MB per copy at most).
+/// The newest 3 database copies are kept, older ones are deleted (each copy holds all nightly results ever, so 3 is
+/// plenty and keeps the folder small). Raw second-by-second band data is kept permanently in `raw/raw-YYYY-MM-DD.bin`,
+/// one file per finished day (about 3 MB/day): the phone only deletes raw data after it is archived here.
+///
+/// raw file format (little-endian, repeated): u32 start unix, u32 end unix, u32 frame count, u32 blob length, blob
+/// (zlib-compressed frames, each u16 length + bytes). `lab/read_raw_archive.py` reads it on the PC.
 final class CloudBackup: ObservableObject {
     static let shared = CloudBackup()
 
@@ -172,7 +176,10 @@ final class CloudBackup: ObservableObject {
             try csv.write(to: dest, options: .atomic)
         }
 
-        // 3. Keep the newest copies. The date in the name sorts correctly as text.
+        // 3. Archive every finished day of raw band data that isn't archived yet (never deleted by the app).
+        try archiveRawDays(into: folder)
+
+        // 4. Keep the newest database copies. The date in the name sorts correctly as text.
         let copies = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.lastPathComponent.range(of: #"^bandlab-\d{4}-\d{2}-\d{2}\.sqlite$"#, options: .regularExpression) != nil }
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
@@ -183,6 +190,33 @@ final class CloudBackup: ObservableObject {
             }
         }
         return size
+    }
+
+    /// One file per finished local day, from the first un-archived day up to yesterday.
+    private func archiveRawDays(into folder: URL) throws {
+        let cal = Calendar.current
+        let todayStart = Int(cal.startOfDay(for: Date()).timeIntervalSince1970)
+        var through = defaults.object(forKey: "backup.rawThrough") as? Int ?? 0
+        guard let oldest = Store.shared.oldestRaw() else { return }
+        var dayStart = Int(cal.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(max(through, oldest)))).timeIntervalSince1970)
+        let rawDir = folder.appendingPathComponent("raw", isDirectory: true)
+        try? FileManager.default.createDirectory(at: rawDir, withIntermediateDirectories: true)
+        while dayStart < todayStart {
+            guard let next = cal.date(byAdding: .day, value: 1, to: Date(timeIntervalSince1970: TimeInterval(dayStart)))
+            else { break }
+            let dayEnd = Int(next.timeIntervalSince1970)
+            let chunks = Store.shared.rawChunks(from: dayStart, to: dayEnd)
+            if !chunks.isEmpty {
+                var out = Data()
+                func u32(_ v: Int) { var x = UInt32(truncatingIfNeeded: v).littleEndian; out.append(Data(bytes: &x, count: 4)) }
+                for c in chunks { u32(c.start); u32(c.end); u32(c.n); u32(c.data.count); out.append(contentsOf: c.data) }
+                let name = "raw-\(Self.dayFormat.string(from: Date(timeIntervalSince1970: TimeInterval(dayStart)))).bin"
+                try coordinated(writing: rawDir.appendingPathComponent(name)) { dest in try out.write(to: dest, options: .atomic) }
+            }
+            through = dayEnd
+            defaults.set(through, forKey: "backup.rawThrough")      // only after the day's file is safely written
+            dayStart = dayEnd
+        }
     }
 
     private func coordinated(writing url: URL, _ body: (URL) throws -> Void) throws {
