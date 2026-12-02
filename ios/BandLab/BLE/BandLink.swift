@@ -119,9 +119,8 @@ final class BandLink: NSObject, ObservableObject {
     func testAlarm(_ a: AlarmConfig) {
         q.async {
             guard self.dataChannel else { self.publish { self.alarmNote = "Band not connected" }; return }
-            let loops = UInt8(min(6, max(1, a.durationSeconds / 5)))
-            self.send(.runHaptics, [1] + a.effects + [0, 0, loops])
-            self.publish { self.alarmNote = "Playing the pattern on the band…" }
+            self.send(.runHaptics, [1] + a.effects + [0, 0, 6])
+            self.publish { self.alarmNote = "Playing a short sample (6 repeats) on the band…" }
         }
     }
 
@@ -137,6 +136,13 @@ final class BandLink: NSObject, ObservableObject {
         }
     }
 
+    /// Re-buzz used by the wake guard (short burst of the chosen pattern).
+    func ringPattern(_ a: AlarmConfig) {
+        q.async { if self.dataChannel { self.send(.runHaptics, [1] + a.effects + [0, 0, 6]) } }
+    }
+
+    func noteFromGuard(_ s: String) { q.async { self.note(s) } }
+
     func stopVibration() {
         q.async {
             self.send(.stopHaptics, [1])
@@ -149,22 +155,24 @@ final class BandLink: NSObject, ObservableObject {
         guard let fire = a.nextFire(after: Date().addingTimeInterval(60)) else {
             send(.disableAlarm, [2, 0xFF])
             armedKey = ""
+            WakeGuard.shared.disarm()
             publish { self.alarmNote = "Alarm off" }
             return
         }
-        let key = "\(Int(fire.timeIntervalSince1970))-\(a.alarmPattern)"
+        let key = "\(Int(fire.timeIntervalSince1970))-\(a.alarmPattern())-\(a.antiSnooze)-\(a.phoneBackup)"
         if !force && key == armedKey { return }
         armedKey = key
         setAlarm(at: fire, config: a)
+        WakeGuard.shared.prepare(for: fire, config: a)
         let when = Self.dayTime.string(from: fire)
         publish { self.alarmNote = "Setting the band alarm for \(when)…" }
     }
 
-    private func setAlarm(at fire: Date, config a: AlarmConfig) {
-        pendingAlarm = (fire, a.alarmPattern)
+    private func setAlarm(at fire: Date, config a: AlarmConfig, loops: UInt8? = nil) {
+        pendingAlarm = (fire, a.alarmPattern(loops: loops))
         let t = UInt32(Int(fire.timeIntervalSince1970) + clockOffset)
         let time: [UInt8] = [UInt8(t & 0xFF), UInt8(t >> 8 & 0xFF), UInt8(t >> 16 & 0xFF), UInt8(t >> 24)]
-        send(.setAlarm, [4, Self.alarmSlot] + time + [0, 0] + a.alarmPattern + [0])
+        send(.setAlarm, [4, Self.alarmSlot] + time + [0, 0] + a.alarmPattern(loops: loops) + [0])
         q.asyncAfter(deadline: .now() + 1) { self.send(.getAlarm, [4, Self.alarmSlot]) }   // read it back
     }
 
@@ -180,6 +188,9 @@ final class BandLink: NSObject, ObservableObject {
             pendingAlarm = nil
             if c.result == 1 && status <= 1 {
                 publish { self.alarmNote = "Set on the band for \(when) ✓" }
+            } else if status == 3 && p.pattern.count >= 11 && p.pattern[10] != 7 {
+                // The band refused the repeat count: fall back to the official app's 7 repeats.
+                setAlarm(at: p.fire, config: AlarmConfig.current, loops: 7)
             } else {
                 armedKey = ""
                 publish { self.alarmNote = "The band refused the alarm (\(statusName)). Try another pattern." }
@@ -262,7 +273,7 @@ final class BandLink: NSObject, ObservableObject {
 
     private func startSync(force: Bool = false) {
         guard dataChannel, !syncing else { return }
-        let interval: TimeInterval = liveWanted ? 60 : 15 * 60      // every minute while the Live screen is open
+        let interval: TimeInterval = (liveWanted || WakeGuard.shared.active) ? 60 : 15 * 60   // every minute while Live is open or waking you
         if !force && Date().timeIntervalSince(lastSyncAttempt) < interval { return }
         syncing = true
         syncStarted = Date()
@@ -305,6 +316,7 @@ final class BandLink: NSObject, ObservableObject {
 
     /// Called on every heart-rate notification (≈1/s, also in the background): watchdogs and periodic sync.
     private func tick() {
+        WakeGuard.shared.tick(link: self)
         if syncing {
             let idle = Date().timeIntervalSince(lastHistoryFrame)
             if recordsThisSync == 0 && Date().timeIntervalSince(syncStarted) > 25 { finishSync(complete: false) }

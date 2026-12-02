@@ -3,21 +3,21 @@ import Foundation
 /// The band's own vibration alarm. The band rings by itself at the set time (even with the phone off);
 /// the app re-arms the next occurrence after every ring and every sync.
 ///
-/// Pattern bytes follow the official app's `AlarmHapticsPattern` (wearable5.0 FINDINGS §19): eight waveform
-/// effects + loop controls + duration. The effect numbers are haptic-driver effects (click / buzz / pulse at
-/// different intensities); a byte with the top bit set is a pause of (value & 0x7F) × 10 ms.
-/// These bodies come from static analysis of the official app and are marked experimental until tested on a band.
+/// Pattern bytes follow the official app's alarm format (OpenHoop provenance): eight waveform effects,
+/// effect loops, pattern loops, duration. A byte with the top bit set is a pause of (value & 0x7F) × 10 ms.
+/// Only the buzz effects (47–50) and the long alerts (15, 16) vibrate on the band, so every pattern is built
+/// from those.
 struct AlarmConfig: Codable, Equatable {
     enum Style: String, Codable, CaseIterable, Identifiable {
-        case pulse, buzz, rise, knock, alert
+        case alert, buzz, pulse, rise, knock
         var id: String { rawValue }
         var name: String {
             switch self {
-            case .pulse: return "Pulse"
-            case .buzz: return "Buzz"
-            case .rise: return "Gentle rise"
-            case .knock: return "Knock"
             case .alert: return "Alert"
+            case .buzz: return "Buzz"
+            case .pulse: return "Pulse"
+            case .rise: return "Gentle rise"
+            case .knock: return "Double knock"
             }
         }
     }
@@ -32,9 +32,14 @@ struct AlarmConfig: Codable, Equatable {
     var hour = 7
     var minute = 0
     var weekdays: Set<Int> = Set(1...7)          // Calendar weekday numbers, 1 = Sunday
-    var style: Style = .pulse
-    var strength: Strength = .medium
-    var durationSeconds = 30
+    var style: Style = .alert
+    var strength: Strength = .strong
+    var durationSeconds = 60
+
+    // Wake guard ("anti-snooze")
+    var antiSnooze = true                         // keep ringing until you're provably up
+    var stepsToDismiss = 40                       // walking this many steps counts as up
+    var phoneBackup = true                        // iPhone system alarms as backup (ring even on silent)
 
     static var current: AlarmConfig {
         get {
@@ -43,6 +48,24 @@ struct AlarmConfig: Codable, Equatable {
             return a
         }
         set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "alarm") }
+    }
+
+    init() {}
+
+    // Tolerate settings saved by older versions (missing keys fall back to defaults).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AlarmConfig()
+        enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? d.enabled
+        hour = (try? c.decode(Int.self, forKey: .hour)) ?? d.hour
+        minute = (try? c.decode(Int.self, forKey: .minute)) ?? d.minute
+        weekdays = (try? c.decode(Set<Int>.self, forKey: .weekdays)) ?? d.weekdays
+        style = (try? c.decode(Style.self, forKey: .style)) ?? d.style
+        strength = (try? c.decode(Strength.self, forKey: .strength)) ?? d.strength
+        durationSeconds = (try? c.decode(Int.self, forKey: .durationSeconds)) ?? d.durationSeconds
+        antiSnooze = (try? c.decode(Bool.self, forKey: .antiSnooze)) ?? d.antiSnooze
+        stepsToDismiss = (try? c.decode(Int.self, forKey: .stepsToDismiss)) ?? d.stepsToDismiss
+        phoneBackup = (try? c.decode(Bool.self, forKey: .phoneBackup)) ?? d.phoneBackup
     }
 
     /// The next time this alarm should ring, after `now`.
@@ -57,32 +80,42 @@ struct AlarmConfig: Codable, Equatable {
         return nil
     }
 
-    /// Eight waveform-effect bytes for the chosen style and strength.
+    private static func pause(_ ms: Int) -> UInt8 { UInt8(0x80 | min(127, ms / 10)) }
+
+    /// Eight waveform-effect bytes for the chosen style and strength (only effects the band plays).
     var effects: [UInt8] {
         let s = strength.rawValue
-        let pause = { (ms: Int) -> UInt8 in UInt8(0x80 | min(127, ms / 10)) }
+        let buzz: UInt8 = [50, 48, 47][s]                 // buzz 40 % / 80 % / 100 %
+        let p = Self.pause
         switch style {
-        case .pulse:
-            let e: UInt8 = [55, 54, 52][s]               // pulsing medium 60 % / medium 88 % / strong 100 %
-            return [e, pause(300), e, pause(300), e, pause(600), e, 0]
-        case .buzz:
-            let e: UInt8 = [50, 48, 47][s]               // buzz 40 % / 80 % / 100 %
-            return [e, e, pause(400), e, e, pause(400), e, 0]
-        case .rise:                                       // starts soft, ends at the chosen strength
-            let top: UInt8 = [49, 48, 47][s]
-            return [51, pause(200), 50, pause(200), 49, pause(200), top, top]
-        case .knock:
-            let e: UInt8 = [3, 2, 1][s]                   // strong click 30 % / 60 % / 100 %
-            return [e, pause(150), e, pause(150), e, pause(700), e, 0]
         case .alert:
-            let e: UInt8 = [49, 15, 16][s]               // buzz 60 % / 750 ms alert / 1000 ms alert
-            return [e, pause(500), e, pause(500), e, 0, 0, 0]
+            let e: UInt8 = [49, 15, 16][s]                // buzz 60 % / 750 ms alert / 1000 ms alert
+            return [e, p(500), e, p(500), e, p(900), 0, 0]
+        case .buzz:
+            return [buzz, buzz, p(400), buzz, buzz, p(400), buzz, p(800)]
+        case .pulse:
+            return [buzz, p(250), buzz, p(250), buzz, p(250), buzz, p(900)]
+        case .rise:                                        // soft → chosen strength
+            return [50, p(500), 49, p(500), 48, p(500), buzz, buzz]
+        case .knock:
+            return [buzz, p(120), buzz, p(900), buzz, p(120), buzz, p(900)]
         }
     }
 
-    /// `AlarmHapticsPattern`: effects[8], effect loops u16 (0), pattern loops u8, duration in seconds u8.
-    /// The official app's own alarm uses effects [47, 152], 7 pattern loops, 30 s.
-    var alarmPattern: [UInt8] {
-        effects + [0, 0, 7, UInt8(max(5, min(120, durationSeconds)))]
+    /// Approximate length of one pass of the pattern, in seconds.
+    var patternSeconds: Double {
+        effects.reduce(0.0) { t, e in
+            if e == 0 { return t }
+            if e & 0x80 != 0 { return t + Double(Int(e & 0x7F)) / 100 }
+            return t + (e == 15 ? 0.75 : e == 16 ? 1.0 : 0.25)
+        }
+    }
+
+    /// Pattern repeats needed to fill the whole ringing time.
+    var patternLoops: UInt8 { UInt8(max(7, min(250, Int((Double(durationSeconds) / max(0.5, patternSeconds)).rounded(.up))))) }
+
+    /// Alarm pattern block: effects[8], effect loops u16 (0), pattern loops u8, duration in seconds u8.
+    func alarmPattern(loops: UInt8? = nil) -> [UInt8] {
+        effects + [0, 0, loops ?? patternLoops, UInt8(max(5, min(250, durationSeconds)))]
     }
 }

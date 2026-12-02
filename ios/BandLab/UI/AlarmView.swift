@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AlarmView: View {
     @EnvironmentObject var link: BandLink
+    @ObservedObject private var wake = WakeGuard.shared
     @State private var alarm = AlarmConfig.current
 
     private var time: Binding<Date> {
@@ -35,6 +36,8 @@ struct AlarmView: View {
                                             : link.alarmNote)
             }
 
+            if alarm.enabled { ReadinessSection(alarm: alarm) }
+
             Section("Vibration") {
                 Picker("Pattern", selection: $alarm.style) {
                     ForEach(AlarmConfig.Style.allCases) { Text($0.name).tag($0) }
@@ -43,16 +46,37 @@ struct AlarmView: View {
                     ForEach(AlarmConfig.Strength.allCases) { Text($0.name).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                Stepper("Ring for \(alarm.durationSeconds) s", value: $alarm.durationSeconds, in: 10...120, step: 5)
+                Stepper("Ring for \(alarm.durationSeconds) s", value: $alarm.durationSeconds, in: 10...240, step: 10)
                 PatternPreview(effects: alarm.effects)
             }
 
             Section {
-                Button { link.testAlarm(alarm) } label: { Label("Test this vibration on the band", systemImage: "waveform") }
                 Button { link.testFullAlarm(alarm) } label: { Label("Ring the full alarm now", systemImage: "alarm") }
+                Button { link.testAlarm(alarm) } label: { Label("Play a short sample", systemImage: "waveform") }
                 Button(role: .destructive) { link.stopVibration() } label: { Label("Stop vibrating", systemImage: "stop.circle") }
             } footer: {
-                Text("The band confirms every alarm it accepts; the line under the alarm time shows what the band answered.")
+                Text("“Ring the full alarm now” plays exactly what you'll feel in the morning, for the full time. Double-tap the band to stop it early.")
+            }
+
+            Section {
+                Toggle("Anti-snooze", isOn: $alarm.antiSnooze)
+                if alarm.antiSnooze {
+                    Stepper("Walk \(alarm.stepsToDismiss) steps to turn it off", value: $alarm.stepsToDismiss, in: 20...300, step: 10)
+                }
+            } header: { Text("Make sure I get up") } footer: {
+                Text("After the alarm, the band keeps buzzing every minute and the iPhone backup alarms keep coming until the band counts \(alarm.stepsToDismiss) steps — or you solve the wake-up check in the app. Turning off a phone alarm doesn't count. Gives up after 45 minutes.")
+            }
+
+            Section {
+                Toggle("iPhone backup alarms", isOn: $alarm.phoneBackup)
+                if alarm.phoneBackup {
+                    if wake.phoneBackupAvailable {
+                        Button("Allow iPhone alarms") { wake.requestPhoneAlarmPermission() }
+                    }
+                    if !wake.phoneBackupNote.isEmpty { Text(wake.phoneBackupNote).font(.footnote) }
+                }
+            } header: { Text("Backup") } footer: {
+                Text("Real iPhone alarms (like the Clock app) at +2, +6, +10, +15, +20 and +30 minutes. They ring even on silent and in Focus, and only while you haven't proven you're up. If the band or Bluetooth ever fails, these still wake you.")
             }
         }
         .navigationTitle("Alarm")
@@ -63,17 +87,45 @@ struct AlarmView: View {
     }
 }
 
+/// A checklist for tonight: everything that has to be true for the morning alarm to work.
+struct ReadinessSection: View {
+    @EnvironmentObject var link: BandLink
+    @ObservedObject private var wake = WakeGuard.shared
+    let alarm: AlarmConfig
+
+    var body: some View {
+        Section("Ready for the morning?") {
+            check("Band connected", link.dataChannel)
+            check("Alarm confirmed by the band", link.alarmNote.contains("✓"))
+            check("Band battery \(link.battery.map { "\($0)%" } ?? "unknown")", (link.battery ?? 0) >= 25,
+                  fix: "Charge the band before bed (wear the battery pack).")
+            if alarm.phoneBackup {
+                check("iPhone backup alarms set", wake.phoneBackupNote.contains("✓"), fix: "Tap “Allow iPhone alarms” below.")
+            }
+            Text("Keep Band Lab open in the background overnight (don't swipe it away) so anti-snooze can keep buzzing.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func check(_ text: String, _ ok: Bool, fix: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(text, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(ok ? Theme.green : Theme.yellow)
+            if !ok, let fix { Text(fix).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
 /// A tiny picture of the pattern: bar height = intensity, gaps = pauses.
 struct PatternPreview: View {
     let effects: [UInt8]
 
     private func level(_ e: UInt8) -> Double {
         switch e {
-        case 1, 14, 15, 16, 47, 52: return 1.0
-        case 2, 48, 54: return 0.75
-        case 49, 55: return 0.6
-        case 3, 50: return 0.4
-        case 51: return 0.25
+        case 15, 16, 47: return 1.0
+        case 48: return 0.8
+        case 49: return 0.6
+        case 50: return 0.4
         default: return 0.5
         }
     }
@@ -88,12 +140,64 @@ struct PatternPreview: View {
                 } else {
                     RoundedRectangle(cornerRadius: 3)
                         .fill(Theme.accent)
-                        .frame(width: 14, height: 8 + 36 * level(e))
+                        .frame(width: e == 15 || e == 16 ? 30 : 14, height: 8 + 36 * level(e))
                 }
             }
             Spacer()
         }
         .frame(height: 48)
         .accessibilityLabel("Vibration pattern preview")
+    }
+}
+
+/// Full-screen wake-up check shown while the alarm is ringing.
+struct WakeUpView: View {
+    @ObservedObject private var wake = WakeGuard.shared
+    @State private var problems: [(Int, Int)] = (0..<3).map { _ in (Int.random(in: 12...79), Int.random(in: 12...79)) }
+    @State private var index = 0
+    @State private var answer = ""
+    @State private var wrong = false
+
+    var body: some View {
+        let target = AlarmConfig.current.stepsToDismiss
+        VStack(spacing: 22) {
+            Spacer()
+            Text("Good morning").font(.largeTitle.weight(.bold))
+            Text("Get up and walk — the alarms stop at \(target) steps.")
+                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            ZStack {
+                Circle().stroke(Theme.line, lineWidth: 12)
+                Circle().trim(from: 0, to: CGFloat(min(1, Double(wake.stepsSinceAlarm) / Double(target))))
+                    .stroke(Theme.green, style: StrokeStyle(lineWidth: 12, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                VStack {
+                    Text("\(wake.stepsSinceAlarm)").font(.system(size: 54, weight: .bold, design: .rounded)).monospacedDigit()
+                    Text("of \(target) steps").foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 200, height: 200)
+            Divider().padding(.horizontal)
+            Text("Or prove you're awake: \(index + 1) of 3").font(.headline)
+            Text("\(problems[index].0) + \(problems[index].1) = ?").font(.system(size: 36, weight: .bold, design: .rounded))
+            HStack {
+                TextField("answer", text: $answer).keyboardType(.numberPad)
+                    .font(.title2).padding(10).background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+                Button("Check") {
+                    if Int(answer) == problems[index].0 + problems[index].1 {
+                        answer = ""; wrong = false
+                        if index == 2 { wake.confirmUp(reason: "wake-up check") } else { index += 1 }
+                    } else {
+                        wrong = true; answer = ""
+                        problems[index] = (Int.random(in: 12...79), Int.random(in: 12...79))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(.horizontal, 40)
+            if wrong { Text("Not quite — new problem").foregroundStyle(Theme.red) }
+            Spacer()
+        }
+        .padding()
+        .background(Color.black.ignoresSafeArea())
     }
 }

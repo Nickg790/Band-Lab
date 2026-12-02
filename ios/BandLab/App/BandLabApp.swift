@@ -23,6 +23,7 @@ struct BandLabApp: App {
 }
 
 struct ContentView: View {
+    @ObservedObject private var wake = WakeGuard.shared
     var body: some View {
         TabView {
             TodayView().tabItem { Label("Today", systemImage: "circle.circle") }
@@ -30,6 +31,9 @@ struct ContentView: View {
             TrendsView().tabItem { Label("Trends", systemImage: "chart.xyaxis.line") }
             JournalView().tabItem { Label("Check-in", systemImage: "checklist") }
             SettingsView().tabItem { Label("More", systemImage: "gearshape") }
+        }
+        .fullScreenCover(isPresented: Binding(get: { wake.ringing && AlarmConfig.current.antiSnooze }, set: { _ in })) {
+            WakeUpView()
         }
     }
 }
