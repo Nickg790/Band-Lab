@@ -276,10 +276,16 @@ struct LiveView: View {
         .padding(.top, 2)
     }
 
+    private func heartBubble(_ s: Sample) -> String {
+        let time: String = s.t.formatted(.dateTime.hour().minute().second())
+        return time + " · \(s.hr) bpm"
+    }
+
     /// Live heart rate; drag a finger across it to read the exact value and time.
     private var heartChart: some View {
         let picked = ChartScrub.nearest(samples, to: heartSelection) { $0.t }
-        let lineColor = link.liveHR == nil ? Theme.red : zone.1
+        let lineColor: Color = link.liveHR == nil ? Theme.red : zone.1
+        let bubble: String = picked.map { heartBubble($0) } ?? ""
         return Chart {
             ForEach(samples) { s in
                 LineMark(x: .value("Time", s.t), y: .value("HR", s.hr))
@@ -287,8 +293,7 @@ struct LiveView: View {
                     .foregroundStyle(lineColor)
             }
             if let p = picked {
-                ScrubMarker(x: p.t, y: p.hr,
-                            text: p.t.formatted(.dateTime.hour().minute().second()) + " · \(p.hr) bpm", color: lineColor)
+                ScrubMarker(x: p.t, y: p.hr, text: bubble, color: lineColor)
             }
         }
         .chartYScale(domain: .automatic(includesZero: false))
@@ -422,6 +427,7 @@ struct MetricPanel: View {
 
     private var chart: some View {
         let picked = ChartScrub.nearest(metric.points, to: selection) { $0.date }
+        let bubble: String = picked.map { bubbleText($0) } ?? ""
         return Chart {
             ForEach(metric.points) { p in
                 LineMark(x: .value("Time", p.date), y: .value(title, p.value))
@@ -439,12 +445,17 @@ struct MetricPanel: View {
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [1, 3]))
             }
             if let p = picked {
-                ScrubMarker(x: p.date, y: p.value, text: ChartScrub.time(p.date) + " · " + f(p.value) + " " + unit,
-                            color: color)
+                ScrubMarker(x: p.date, y: p.value, text: bubble, color: color)
             }
         }
         .chartYScale(domain: .automatic(includesZero: false))
         .chartScrub($selection)
+    }
+
+    private func bubbleText(_ p: LiveStats.Point) -> String {
+        let time: String = ChartScrub.time(p.date)
+        let value: String = f(p.value)
+        return time + " · " + value + " " + unit
     }
 
     private func box(_ name: String, _ value: String, color: Color? = nil) -> some View {

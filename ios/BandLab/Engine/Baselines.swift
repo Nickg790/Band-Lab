@@ -376,16 +376,38 @@ struct UsualDayProgress: View {
                       : String(format: "%.\(decimals)f", v)
     }
 
+    /// Share of your usual day done so far, 0-1.
+    private var fraction: Double {
+        guard let v = value, let u = usual?.value, u > 0 else { return 0 }
+        return min(1, v / u)
+    }
+
+    /// Already above your usual full day.
+    private var above: Bool {
+        guard let v = value, let u = usual?.value else { return false }
+        return v >= u
+    }
+
+    private var valueText: String {
+        guard let v = value else { return "–" }
+        return unit.isEmpty ? f(v) : f(v) + " " + unit
+    }
+
+    private func progressText(_ u: Baselines.Usual) -> String {
+        let done: String = value.map { f($0) } ?? "0"
+        let usualText: String = unit.isEmpty ? f(u.value) : f(u.value) + " " + unit
+        let source: String = u.longTerm ? " (WHOOP average)" : " (last 30 days)"
+        return done + " of your usual " + usualText + source
+    }
+
     var body: some View {
-        let fraction = (value != nil && (usual?.value ?? 0) > 0) ? min(1, value! / usual!.value) : 0
-        let above = value != nil && usual != nil && value! >= usual!.value
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 Image(systemName: icon).font(.title3).foregroundStyle(.secondary).frame(width: 28)
                 Text(name.uppercased()).font(.footnote.weight(.bold)).tracking(0.8).foregroundStyle(.secondary)
                     .lineLimit(2)
                 Spacer()
-                Text(value.map { f($0) + (unit.isEmpty ? "" : " " + unit) } ?? "–")
+                Text(valueText)
                     .font(.title3.weight(.bold)).monospacedDigit()
                     .foregroundStyle(above ? Theme.green : Color.primary)
             }
@@ -398,8 +420,7 @@ struct UsualDayProgress: View {
                     }
                 }
                 .frame(height: 6)
-                Text((value.map { f($0) } ?? "0") + " of your usual " + f(u.value) + (unit.isEmpty ? "" : " " + unit)
-                     + (u.longTerm ? " (WHOOP average)" : " (last 30 days)"))
+                Text(progressText(u))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             } else {
                 Text("No usual day to compare with yet").font(.caption).foregroundStyle(.secondary)
