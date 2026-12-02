@@ -43,13 +43,39 @@ struct AlarmConfig: Codable, Equatable {
     var relapseWatch = true                       // ring again if you fall back asleep after getting up
     var watchMinutes = 20
 
+    // Smart wake: ring up to `smartWindowMin` minutes BEFORE the set time if you're in a lighter phase of sleep.
+    var smartWake = false
+    var smartWindowMin = 20
+
+    // Allowed ranges (the Alarm screen's steppers use the same ones). Anything outside is clamped on load and save,
+    // so no saved combination can produce an alarm that doesn't work.
+    static let durationRange = 10...240
+    static let stepsRange = 20...300
+    static let watchRange = 5...60
+    static let smartWindowRange = 10...30
+
     static var current: AlarmConfig {
         get {
             guard let d = UserDefaults.standard.data(forKey: "alarm"),
                   let a = try? JSONDecoder().decode(AlarmConfig.self, from: d) else { return AlarmConfig() }
-            return a
+            return a.validated
         }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "alarm") }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue.validated), forKey: "alarm") }
+    }
+
+    /// The same settings with every number inside its allowed range and at least one weekday.
+    var validated: AlarmConfig {
+        var a = self
+        func clamp(_ v: Int, _ r: ClosedRange<Int>) -> Int { min(r.upperBound, max(r.lowerBound, v)) }
+        a.hour = clamp(hour, 0...23)
+        a.minute = clamp(minute, 0...59)
+        a.weekdays = weekdays.filter { (1...7).contains($0) }
+        if a.weekdays.isEmpty { a.weekdays = Set(1...7) }
+        a.durationSeconds = clamp(durationSeconds, Self.durationRange)
+        a.stepsToDismiss = clamp(stepsToDismiss, Self.stepsRange)
+        a.watchMinutes = clamp(watchMinutes, Self.watchRange)
+        a.smartWindowMin = clamp(smartWindowMin, Self.smartWindowRange)
+        return a
     }
 
     init() {}
@@ -70,6 +96,8 @@ struct AlarmConfig: Codable, Equatable {
         phoneBackup = (try? c.decode(Bool.self, forKey: .phoneBackup)) ?? d.phoneBackup
         relapseWatch = (try? c.decode(Bool.self, forKey: .relapseWatch)) ?? d.relapseWatch
         watchMinutes = (try? c.decode(Int.self, forKey: .watchMinutes)) ?? d.watchMinutes
+        smartWake = (try? c.decode(Bool.self, forKey: .smartWake)) ?? d.smartWake
+        smartWindowMin = (try? c.decode(Int.self, forKey: .smartWindowMin)) ?? d.smartWindowMin
     }
 
     /// The next time this alarm should ring, after `now`.
