@@ -46,6 +46,14 @@ struct InsightsStack: View {
                 NavigationLink { StrainDetail(night: night, prior: prior) } label: { activitiesCard }
                     .buttonStyle(.plain)
             }
+            if isLatest {
+                NavigationLink { BodyClockDetail() } label: { BodyClockCard() }
+                    .buttonStyle(.plain)
+            }
+        }
+        .onAppear {
+            Reports.start()
+            if BodyClock.shared.result == nil { BodyClock.shared.refresh(nights: engine.nights) }
         }
     }
 

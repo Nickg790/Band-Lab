@@ -44,9 +44,12 @@ final class Engine: ObservableObject {
             Store.shared.prune(keepDays: Settings.rawRetentionDays)
             let all = Store.shared.nights()
             DispatchQueue.main.async {
+                let previousNewest = self.nights.last?.onset
                 self.nights = all.filter { $0.isNap != true }
                 self.naps = all.filter { $0.isNap == true }
                 self.busy = false
+                // reports hook: morning summary notification + body-clock refresh (Reports/)
+                Reports.afterRecompute(previousNewest: previousNewest, nights: self.nights)
             }
         }
     }
