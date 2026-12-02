@@ -14,7 +14,11 @@ final class LiveStats: ObservableObject {
         var high: Double? { points.map(\.value).max() }
     }
 
-    @Published var hr = Metric(), hrv = Metric(), resp = Metric(), skin = Metric(), motion = Metric()
+    @Published var hr = Metric()
+    @Published var hrv = Metric()
+    @Published var resp = Metric()
+    @Published var skin = Metric()
+    @Published var motion = Metric()
     @Published var stepsLastHour: Int?
     @Published var state: String?
     @Published var newest: Date?
