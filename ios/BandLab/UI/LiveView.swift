@@ -98,6 +98,7 @@ final class LiveStats: ObservableObject {
 
 struct LiveView: View {
     @EnvironmentObject var link: BandLink
+    @EnvironmentObject var engine: Engine
     @StateObject private var stats = LiveStats()
     @State private var tab = Tab.heart
 
@@ -112,13 +113,19 @@ struct LiveView: View {
 
     private var zone: (Int, Color) {
         guard let hr = link.liveHR else { return (0, .gray) }
-        let p = Profile.current
-        let rest = Engine.shared.nights.last?.rhr ?? 55
-        let pct = (Double(hr) - rest) / (p.effectiveMaxHR - rest) * 100
-        let z = [40.0, 60, 70, 80, 90].filter { pct >= $0 }.count
-        let colors: [Color] = [.gray, .blue, .teal, Theme.green, Theme.yellow, Theme.red]
-        return (z, colors[z])
+        let z = HeartZones.zone(Double(hr), nights: engine.nights)
+        return (z, HeartZones.color(z))
     }
+
+    // Personal baselines the colors compare against.
+    private func nightAverage(_ key: KeyPath<Night, Double?>, last n: Int) -> Double? {
+        let v = engine.nights.suffix(n).compactMap { $0[keyPath: key] }
+        return v.isEmpty ? nil : v.reduce(0, +) / Double(v.count)
+    }
+    private var usualHRV: Double? { nightAverage(\.hrv, last: 30) }
+    private var usualResp: Double? { nightAverage(\.respRate, last: 30) }
+    private var usualSkin: Double? { nightAverage(\.skinTempC, last: 14) }
+    private var hrvNow: Double? { link.liveRMSSD ?? stats.hrv.latest }
 
     var body: some View {
         NavigationStack {
@@ -142,20 +149,52 @@ struct LiveView: View {
                     case .strain: LiveStrainPanel()
                     case .stress:
                         MetricPanel(title: "Stress", unit: Stress.label(stats.stress.latest), metric: stats.stress,
-                                    decimals: 0, color: Stress.color(stats.stress.average), note: Stress.explanation,
-                                    valueColor: Stress.color(stats.stress.latest))
+                                    decimals: 0, color: Stress.color(stats.stress.latest), note: Stress.explanation,
+                                    valueColor: Stress.color(stats.stress.latest),
+                                    averageColor: Stress.color(stats.stress.average),
+                                    legend: stats.stress.average.map { "1-hour average: " + Stress.label($0).lowercased() })
+                        NavigationLink { BreatheView(keepLiveOnExit: true) } label: {
+                            Label("Breathe", systemImage: "wind")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Theme.accent, in: RoundedRectangle(cornerRadius: 12))
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
                     case .hrv:
-                        MetricPanel(title: "Heart rate variability", unit: "ms", metric: stats.hrv, decimals: 0, color: Theme.accent,
-                                    note: "Rolling 5-minute RMSSD from beat-to-beat intervals. Highest when you're calm and still.",
-                                    nowOverride: link.liveRMSSD)
+                        MetricPanel(title: "Heart rate variability", unit: "ms", metric: stats.hrv, decimals: 0,
+                                    color: LiveColors.versus(hrvNow, usualHRV, higherIsBetter: true),
+                                    note: "Rolling 5-minute RMSSD from beat-to-beat intervals. Highest when you're calm and still. "
+                                        + "Colors compare with your average overnight HRV over the last 30 nights; daytime HRV "
+                                        + "is usually lower than during sleep, so yellow or red while you're up and about is common.",
+                                    nowOverride: link.liveRMSSD,
+                                    valueColor: LiveColors.versus(hrvNow, usualHRV, higherIsBetter: true),
+                                    averageColor: LiveColors.versus(stats.hrv.average, usualHRV, higherIsBetter: true),
+                                    legend: LiveColors.versusText(hrvNow, usual: usualHRV, unit: "ms", decimals: 0,
+                                                                  usualName: "overnight average"))
                     case .breath:
-                        MetricPanel(title: "Respiratory rate", unit: "/min", metric: stats.resp, decimals: 1, color: Theme.sleep,
-                                    note: "Breaths per minute, read from the rhythm in your heartbeat. Most reliable while still.")
+                        MetricPanel(title: "Respiratory rate", unit: "/min", metric: stats.resp, decimals: 1,
+                                    color: LiveColors.versus(stats.resp.latest, usualResp, higherIsBetter: false),
+                                    note: "Breaths per minute, read from the rhythm in your heartbeat. Most reliable while still. "
+                                        + "Colors compare with your overnight average (30 nights): faster than usual shows yellow or "
+                                        + "red. Awake breathing is often a little faster than during sleep.",
+                                    valueColor: LiveColors.versus(stats.resp.latest, usualResp, higherIsBetter: false),
+                                    averageColor: LiveColors.versus(stats.resp.average, usualResp, higherIsBetter: false),
+                                    legend: LiveColors.versusText(stats.resp.latest, usual: usualResp, unit: "/min", decimals: 1,
+                                                                  usualName: "overnight average"))
                     case .skin:
-                        MetricPanel(title: "Skin temperature", unit: "°C", metric: stats.skin, decimals: 2, color: Theme.yellow,
-                                    note: "Wrist skin temperature, updated about every minute while this screen is open.")
+                        MetricPanel(title: "Skin temperature", unit: "°C", metric: stats.skin, decimals: 2,
+                                    color: LiveColors.skin(stats.skin.latest, usual: usualSkin),
+                                    note: "Wrist skin temperature, updated about every minute while this screen is open. "
+                                        + "Colors show the difference from your recent nights' average: under 0.5 °C green, "
+                                        + "under 1 °C yellow, more red. Daytime wrist temperature usually runs cooler than "
+                                        + "in bed and changes with the room, so a gap during the day is often normal.",
+                                    valueColor: LiveColors.skin(stats.skin.latest, usual: usualSkin),
+                                    averageColor: LiveColors.skin(stats.skin.average, usual: usualSkin),
+                                    legend: LiveColors.skinText(stats.skin.latest, usual: usualSkin))
                     case .move:
-                        MetricPanel(title: "Movement", unit: "g", metric: stats.motion, decimals: 3, color: Theme.green,
+                        MetricPanel(title: "Movement", unit: "g", metric: stats.motion, decimals: 3, color: Theme.accent,
                                     note: "Average motion intensity per minute"
                                         + (stats.stepsLastHour.map { " · \($0) steps in the last hour" } ?? "")
                                         + (stats.state.map { " · band state: \($0)" } ?? ""))
@@ -179,62 +218,103 @@ struct LiveView: View {
             VStack(spacing: 4) {
                 Text(link.liveHR.map(String.init) ?? "--")
                     .font(.system(size: 96, weight: .bold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(link.liveHR == nil ? Color.primary : zone.1)
                     .contentTransition(.numericText())
                     .animation(.snappy, value: link.liveHR)
                 Text("bpm · zone \(zone.0)").font(.headline).foregroundStyle(zone.1)
+                zoneLegend
             }
             .padding(.top, 6)
 
             HStack {
-                stat("HRV (rolling)", link.liveRMSSD.map { String(format: "%.0f ms", $0) } ?? "–")
+                stat("HRV (rolling)", link.liveRMSSD.map { String(format: "%.0f ms", $0) } ?? "–",
+                     color: LiveColors.versus(link.liveRMSSD, usualHRV, higherIsBetter: true))
                 stat("Beat-to-beat", link.liveRR.isEmpty ? "–" : link.liveRR.map(String.init).joined(separator: ", ") + " ms")
             }
 
             Chart(samples) { s in
                 LineMark(x: .value("Time", s.t), y: .value("HR", s.hr))
                     .interpolationMethod(.monotone)
-                    .foregroundStyle(Theme.red)
+                    .foregroundStyle(link.liveHR == nil ? Theme.red : zone.1)
             }
             .chartYScale(domain: .automatic(includesZero: false))
             .frame(height: 170)
             .padding()
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("LAST HOUR").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.secondary)
-                hourRow("Heart rate", stats.hr, "bpm", 0)
-                hourRow("HRV", stats.hrv, "ms", 0)
-                hourRow("Breathing", stats.resp, "/min", 1)
-                hourRow("Skin temperature", stats.skin, "°C", 2)
-                hourRow("Stress", stats.stress, "/100", 0)
-                HStack {
-                    Text("Steps"); Spacer()
-                    Text(stats.stepsLastHour.map(String.init) ?? "–").fontWeight(.semibold).monospacedDigit()
-                }
-                if let n = stats.newest {
-                    Text("Band data up to " + n.formatted(date: .omitted, time: .shortened))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .padding()
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+            lastHour
         }
     }
 
-    private func hourRow(_ name: String, _ m: LiveStats.Metric, _ unit: String, _ d: Int) -> some View {
+    private var lastHour: some View {
+        let hrZone = stats.hr.average.map { HeartZones.zone($0, nights: engine.nights) }
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("LAST HOUR").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.secondary)
+            hourRow("Heart rate", stats.hr, "bpm", 0,
+                    color: hrZone.map { HeartZones.color($0) } ?? .primary,
+                    note: hrZone.map { "zone \($0) on average" })
+            hourRow("HRV", stats.hrv, "ms", 0,
+                    color: LiveColors.versus(stats.hrv.average, usualHRV, higherIsBetter: true),
+                    note: usualHRV.map { String(format: "overnight usual %.0f ms", $0) })
+            hourRow("Breathing", stats.resp, "/min", 1,
+                    color: LiveColors.versus(stats.resp.average, usualResp, higherIsBetter: false),
+                    note: usualResp.map { String(format: "overnight usual %.1f /min", $0) })
+            hourRow("Skin temperature", stats.skin, "°C", 2,
+                    color: LiveColors.skin(stats.skin.average, usual: usualSkin),
+                    note: LiveColors.skinText(stats.skin.average, usual: usualSkin))
+            hourRow("Stress", stats.stress, "/100", 0,
+                    color: Stress.color(stats.stress.average),
+                    note: stats.stress.average.map { Stress.label($0).lowercased() })
+            HStack {
+                Text("Steps"); Spacer()
+                Text(stats.stepsLastHour.map(String.init) ?? "–").fontWeight(.semibold).monospacedDigit()
+            }
+            Text("Green = at or better than your usual, yellow = a bit off, red = clearly off. "
+                 + "Heart rate is colored by zone.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let n = stats.newest {
+                Text("Band data up to " + n.formatted(date: .omitted, time: .shortened))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    /// Zone key under the big number, so the color is never the only signal.
+    private var zoneLegend: some View {
+        HStack(spacing: 10) {
+            ForEach(1...5, id: \.self) { z in
+                HStack(spacing: 3) {
+                    Circle().fill(HeartZones.color(z)).frame(width: 7, height: 7)
+                    Text("\(z)").font(.caption2.weight(z == zone.0 ? .bold : .regular))
+                        .foregroundStyle(z == zone.0 ? Color.primary : Color.secondary)
+                }
+            }
+            Text("zones · % of heart-rate reserve").font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private func hourRow(_ name: String, _ m: LiveStats.Metric, _ unit: String, _ d: Int,
+                         color: Color = .primary, note: String? = nil) -> some View {
         HStack {
-            Text(name)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name)
+                if let note { Text(note).font(.caption2).foregroundStyle(.secondary) }
+            }
             Spacer()
             Text(m.average.map { String(format: "%.\(d)f %@", $0, unit) } ?? "–").fontWeight(.semibold).monospacedDigit()
+                .foregroundStyle(m.average == nil ? Color.primary : color)
             Text(m.low.map { l in String(format: "%.\(d)f–%.\(d)f", l, m.high ?? l) } ?? "")
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit().frame(minWidth: 70, alignment: .trailing)
         }
     }
 
-    private func stat(_ name: String, _ value: String) -> some View {
+    private func stat(_ name: String, _ value: String, color: Color = .primary) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(name.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             Text(value).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
+                .foregroundStyle(color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
@@ -252,6 +332,9 @@ struct MetricPanel: View {
     let note: String
     var nowOverride: Double? = nil
     var valueColor: Color? = nil
+    var averageColor: Color? = nil
+    /// Words that go with the color of the "now" value (e.g. "8 % above your overnight average").
+    var legend: String? = nil
 
     private func f(_ v: Double?) -> String { v.map { String(format: "%.\(decimals)f", $0) } ?? "–" }
 
@@ -262,9 +345,16 @@ struct MetricPanel: View {
                     .font(.system(size: 72, weight: .bold, design: .rounded)).monospacedDigit()
                     .foregroundStyle(valueColor ?? .primary)
                 Text(unit + " · now").font(.headline).foregroundStyle(.secondary)
+                if let legend {
+                    HStack(spacing: 6) {
+                        Circle().fill(valueColor ?? color).frame(width: 8, height: 8)
+                        Text(legend).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 2)
+                }
             }
             HStack {
-                box("1-hour average", f(metric.average))
+                box("1-hour average", f(metric.average), color: metric.average == nil ? nil : averageColor)
                 box("Lowest", f(metric.low))
                 box("Highest", f(metric.high))
             }
@@ -293,13 +383,44 @@ struct MetricPanel: View {
         }
     }
 
-    private func box(_ name: String, _ value: String) -> some View {
+    private func box(_ name: String, _ value: String, color: Color? = nil) -> some View {
         VStack(spacing: 4) {
-            Text(value).font(.title3.weight(.bold)).monospacedDigit()
+            Text(value).font(.title3.weight(.bold)).monospacedDigit().foregroundStyle(color ?? .primary)
             Text(name).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+/// Colors for live values, always paired with words (see the legends) so color is never the only signal.
+enum LiveColors {
+    /// Versus your usual value (green = at or better, yellow = a bit worse, red = clearly worse); neutral without one.
+    static func versus(_ value: Double?, _ usual: Double?, higherIsBetter: Bool) -> Color {
+        Theme.versusUsual(value, usual: usual, higherIsBetter: higherIsBetter)
+    }
+
+    /// "8 % above your overnight average (62 ms)".
+    static func versusText(_ value: Double?, usual: Double?, unit: String, decimals: Int, usualName: String) -> String? {
+        guard let u = usual, u != 0 else { return "No overnight baseline yet" }
+        let base = String(format: "%.\(decimals)f", u) + " " + unit
+        guard let v = value else { return "Your " + usualName + ": " + base }
+        let pct = (v - u) / abs(u) * 100
+        if abs(pct) < 3 { return "About your " + usualName + " (" + base + ")" }
+        return String(format: "%.0f %% ", abs(pct)) + (pct > 0 ? "above" : "below") + " your " + usualName + " (" + base + ")"
+    }
+
+    /// Skin temperature vs the recent nights' average: |difference| < 0.5 °C green, < 1 °C yellow, else red.
+    static func skin(_ value: Double?, usual: Double?) -> Color {
+        guard let v = value, let u = usual else { return .primary }
+        let d = abs(v - u)
+        return d < 0.5 ? Theme.green : d < 1 ? Theme.yellow : Theme.red
+    }
+
+    static func skinText(_ value: Double?, usual: Double?) -> String? {
+        guard let u = usual else { return "No recent nights to compare with yet" }
+        guard let v = value else { return String(format: "Recent nights %.1f °C", u) }
+        return String(format: "%+.1f °C vs recent nights (%.1f °C)", v - u, u)
     }
 }
