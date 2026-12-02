@@ -1,0 +1,18 @@
+name: SDK probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Xcode versions
+        run: ls /Applications | grep -i xcode; xcodebuild -version
+      - name: AlarmKit interface
+        run: |
+          F=$(find "$(xcode-select -p)/Platforms/iPhoneOS.platform/Developer/SDKs" -path "*AlarmKit.framework*" -name "arm64e-apple-ios.swiftinterface" | head -1)
+          [ -z "$F" ] && F=$(find "$(xcode-select -p)/Platforms/iPhoneOS.platform/Developer/SDKs" -path "*AlarmKit.framework*" -name "*.swiftinterface" | head -1)
+          echo "FILE $F"
+          grep -nE "public (struct|enum|class|protocol|func|init|static|var|typealias|actor)|case |extension " "$F" | grep -v "^.*//" | head -400
