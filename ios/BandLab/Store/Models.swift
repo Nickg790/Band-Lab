@@ -23,6 +23,7 @@ struct Night: Codable, Identifiable, Equatable {
     var avgHR: Double? = nil       // cycle average heart rate
     var maxHR: Double? = nil       // cycle peak (1-minute) heart rate
     var activeMin: Double? = nil   // minutes at 60 %+ of heart-rate reserve (zones 2-5)
+    var isNap: Bool? = nil         // daytime sleep under 3 h: shown as a nap, never starts a new day
 
     var efficiency: Double? { inBedMin > 0 ? min(100, asleepMin / inBedMin * 100) : nil }
 

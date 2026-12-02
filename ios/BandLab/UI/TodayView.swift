@@ -41,6 +41,7 @@ struct TodayView: View {
                             StrainTargetBar(strain: live?.strain ?? 0, target: target)
                         }
                         AlarmChip()
+                        if offset == 0 { StressCard(day: tracker.today) }
                         VStack(spacing: 8) {
                             MetricCard(icon: "waveform.path.ecg", name: "Heart rate variability", value: n.hrv, unit: "ms",
                                        base: avg(\.hrv), higherIsBetter: true)
@@ -289,5 +290,34 @@ struct AlarmChip: View {
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct StressCard: View {
+    let day: DayLive?
+    var body: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle().stroke(Theme.line, lineWidth: 6)
+                Circle().trim(from: 0, to: CGFloat((day?.stressNow ?? 0) / 100))
+                    .stroke(Stress.color(day?.stressNow), style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text(day?.stressNow.map { String(format: "%.0f", $0) } ?? "–")
+                    .font(.headline.weight(.bold)).monospacedDigit()
+            }
+            .frame(width: 54, height: 54)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("STRESS · " + Stress.label(day?.stressNow).uppercased())
+                    .font(.footnote.weight(.bold)).tracking(0.8).foregroundStyle(Stress.color(day?.stressNow))
+                Text(day?.stressAverage.map { String(format: "Today's average %.0f", $0) } ?? "Needs a few still minutes of data")
+                    .font(.subheadline)
+                if let d = day, d.highStressMinutes > 0 {
+                    Text("\(d.highStressMinutes) min in high stress today").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+        }
+        .padding(14)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
     }
 }

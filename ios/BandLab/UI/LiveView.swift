@@ -19,6 +19,7 @@ final class LiveStats: ObservableObject {
     @Published var resp = Metric()
     @Published var skin = Metric()
     @Published var motion = Metric()
+    @Published var stress = Metric()
     @Published var stepsLastHour: Int?
     @Published var state: String?
     @Published var newest: Date?
@@ -35,7 +36,10 @@ final class LiveStats: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             let now = Int(Date().timeIntervalSince1970)
             let rows = Engine.load(from: now - 3600, to: now)
-            var hr = Metric(), hrv = Metric(), resp = Metric(), skin = Metric(), motion = Metric()
+            var hr = Metric(), hrv = Metric(), resp = Metric(), skin = Metric(), motion = Metric(), stress = Metric()
+            for s in Stress.minutes(rows[...], nights: Engine.shared.nights) {
+                if let v = s.value { stress.points.append(Point(date: s.date, value: v)) }
+            }
             var byMinute: [Int: [(RecordHeader, R18)]] = [:]
             for r in rows { byMinute[Int(r.0.unix) / 60, default: []].append(r) }
             let minutes = byMinute.keys.sorted()
@@ -84,6 +88,7 @@ final class LiveStats: ObservableObject {
             let state = rows.last.map { $0.1.bandState.capitalized }
             DispatchQueue.main.async {
                 self.hr = hr; self.hrv = hrv; self.resp = resp; self.skin = skin; self.motion = motion
+                self.stress = stress
                 self.stepsLastHour = rows.isEmpty ? nil : steps
                 self.newest = newest; self.state = state
             }
@@ -97,7 +102,8 @@ struct LiveView: View {
     @State private var tab = Tab.heart
 
     enum Tab: String, CaseIterable, Identifiable {
-        case heart = "Heart", strain = "Strain", hrv = "HRV", breath = "Breath", skin = "Skin", move = "Move"
+        case heart = "Heart", strain = "Strain", stress = "Stress", hrv = "HRV", breath = "Breathing",
+             skin = "Skin temp", move = "Movement"
         var id: String { rawValue }
     }
 
@@ -118,14 +124,26 @@ struct LiveView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    Picker("Metric", selection: $tab) {
-                        ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Tab.allCases) { t in
+                                Text(t.rawValue)
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 14).padding(.vertical, 8)
+                                    .background(tab == t ? Theme.accent : Theme.card, in: Capsule())
+                                    .foregroundStyle(tab == t ? .white : .primary)
+                                    .onTapGesture { withAnimation(.snappy) { tab = t } }
+                            }
+                        }
                     }
-                    .pickerStyle(.segmented)
 
                     switch tab {
                     case .heart: heart
                     case .strain: LiveStrainPanel()
+                    case .stress:
+                        MetricPanel(title: "Stress", unit: Stress.label(stats.stress.latest), metric: stats.stress,
+                                    decimals: 0, color: Stress.color(stats.stress.average), note: Stress.explanation,
+                                    valueColor: Stress.color(stats.stress.latest))
                     case .hrv:
                         MetricPanel(title: "Heart rate variability", unit: "ms", metric: stats.hrv, decimals: 0, color: Theme.accent,
                                     note: "Rolling 5-minute RMSSD from beat-to-beat intervals. Highest when you're calm and still.",
@@ -188,6 +206,7 @@ struct LiveView: View {
                 hourRow("HRV", stats.hrv, "ms", 0)
                 hourRow("Breathing", stats.resp, "/min", 1)
                 hourRow("Skin temperature", stats.skin, "°C", 2)
+                hourRow("Stress", stats.stress, "/100", 0)
                 HStack {
                     Text("Steps"); Spacer()
                     Text(stats.stepsLastHour.map(String.init) ?? "–").fontWeight(.semibold).monospacedDigit()
@@ -232,6 +251,7 @@ struct MetricPanel: View {
     let color: Color
     let note: String
     var nowOverride: Double? = nil
+    var valueColor: Color? = nil
 
     private func f(_ v: Double?) -> String { v.map { String(format: "%.\(decimals)f", $0) } ?? "–" }
 
@@ -240,6 +260,7 @@ struct MetricPanel: View {
             VStack(spacing: 2) {
                 Text(f(nowOverride ?? metric.latest))
                     .font(.system(size: 72, weight: .bold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(valueColor ?? .primary)
                 Text(unit + " · now").font(.headline).foregroundStyle(.secondary)
             }
             HStack {

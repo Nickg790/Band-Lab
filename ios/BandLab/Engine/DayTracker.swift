@@ -12,6 +12,9 @@ struct DayLive: Equatable {
     var avgHR: Double?
     var maxHR: Double?
     var zoneMinutes: [Double]       // zones 0-5
+    var stressNow: Double?
+    var stressAverage: Double?
+    var highStressMinutes: Int
     var updated: Date
 }
 
@@ -56,10 +59,16 @@ final class DayTracker: ObservableObject {
                 zones[[40.0, 60, 70, 80, 90].filter { (hr - rest) / (hrMax - rest) * 100 >= $0 }.count] += 1
             }
             let hours = Double(now - start) / 3600
+            let stress = Stress.minutes(rows[...], nights: Engine.shared.nights).filter { !$0.active }
+            let scored = stress.compactMap(\.value)
+            let recentStress = stress.suffix(10).compactMap(\.value).last
             let day = DayLive(start: Date(timeIntervalSince1970: TimeInterval(start)), strain: strain,
                               calories: Engine.calories(hours: hours, avgHR: avg, strain: strain),
                               steps: rows.isEmpty ? nil : Engine.steps(rows[...]), avgHR: avg,
-                              maxHR: minutes.values.max(), zoneMinutes: zones, updated: Date())
+                              maxHR: minutes.values.max(), zoneMinutes: zones,
+                              stressNow: recentStress,
+                              stressAverage: scored.isEmpty ? nil : scored.reduce(0, +) / Double(scored.count),
+                              highStressMinutes: scored.filter { $0 >= 67 }.count, updated: Date())
             DispatchQueue.main.async { self.today = day }
         }
     }

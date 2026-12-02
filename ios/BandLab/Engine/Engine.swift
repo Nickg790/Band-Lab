@@ -6,7 +6,9 @@ import Whoop5Protocol
 final class Engine: ObservableObject {
     static let shared = Engine()
 
-    @Published private(set) var nights: [Night] = Store.shared.nights()
+    /// Main sleeps only (each starts a new day). Naps are kept separately and never reset the day.
+    @Published private(set) var nights: [Night] = Store.shared.nights().filter { $0.isNap != true }
+    @Published private(set) var naps: [Night] = Store.shared.nights().filter { $0.isNap == true }
     @Published private(set) var whoopDays: [WhoopDay] = Store.shared.whoopDays()
     @Published private(set) var busy = false
 
@@ -36,12 +38,16 @@ final class Engine: ObservableObject {
             let from = days.map { now - $0 * 86_400 } ?? max(newest - 86_400, now - 21 * 86_400)
             let records = Self.load(from: from - 3600, to: now)
             var computed = self.computeNights(records)
-            let previous = Store.shared.nights().filter { $0.onset < from - 3600 }
+            let previous = Store.shared.nights().filter { $0.onset < from - 3600 && $0.isNap != true }
             computed = self.score(computed, previous: previous)
             computed.forEach(Store.shared.saveNight)
             Store.shared.prune(keepDays: Settings.rawRetentionDays)
             let all = Store.shared.nights()
-            DispatchQueue.main.async { self.nights = all; self.busy = false }
+            DispatchQueue.main.async {
+                self.nights = all.filter { $0.isNap != true }
+                self.naps = all.filter { $0.isNap == true }
+                self.busy = false
+            }
         }
     }
 
@@ -64,6 +70,13 @@ final class Engine: ObservableObject {
             } else {
                 groups.append([p])
             }
+        }
+        // A nap = under 3 h in bed starting between 09:00 and 20:00. It never starts a new day: the day runs from
+        // one main sleep to the next, so strain keeps building until you actually go to sleep.
+        func isNap(_ g: [Whoop5Experimental.SleepPeriod]) -> Bool {
+            let inBed = g.reduce(0) { $0 + $1.durationS }
+            let hour = Calendar.current.component(.hour, from: Date(timeIntervalSince1970: TimeInterval(g[0].onsetUnix)))
+            return inBed < 3 * 3600 && (9..<20).contains(hour)
         }
         let times = records.map { Int($0.0.unix) }
         func slice(_ lo: Int, _ hi: Int) -> ArraySlice<(RecordHeader, R18)> {
@@ -90,7 +103,9 @@ final class Engine: ObservableObject {
             let temps = inside.compactMap { $0.1.skinTempC }
             let spo2 = Whoop5Experimental.spo2Windows(Array(inside)).compactMap(\.spo2Percent)
             let onset = onsetBand - Self.onsetLagS
-            let next = i + 1 < groups.count ? Int(groups[i + 1].first!.onsetUnix) - Self.onsetLagS : (times.last ?? wake)
+            let nap = isNap(g)
+            let nextMain = groups[(i + 1)...].first { !isNap($0) }
+            let next = nap ? wake : nextMain.map { Int($0.first!.onsetUnix) - Self.onsetLagS } ?? (times.last ?? wake)
             let cycle = slice(onset, next)
             let mins = Self.perMinuteHR(cycle)
             let rhr = hrMeans.min().map { $0 + Self.rhrOffset }
@@ -107,7 +122,7 @@ final class Engine: ObservableObject {
                 dayStrain: strain,
                 calories: Self.calories(hours: Double(next - onset) / 3600, avgHR: avgHR, strain: strain),
                 source: "band", steps: Self.steps(cycle), avgHR: avgHR, maxHR: mins.values.max(),
-                activeMin: active))
+                activeMin: active, isNap: nap))
         }
         return out
     }
@@ -119,6 +134,7 @@ final class Engine: ObservableObject {
         var out: [Night] = []
         let whoop = whoopDays
         for var n in new {
+            if n.isNap == true { out.append(n); continue }      // naps aren't scored as a night
             let prior = history.suffix(60)
             // sleep need: baseline + half of last night's shortfall (capped) + strain need
             let baseline = UserDefaults.standard.double(forKey: "sleepBaselineMin").nonZero ?? 465
