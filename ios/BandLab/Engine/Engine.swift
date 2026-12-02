@@ -84,6 +84,7 @@ final class Engine: ObservableObject {
             return records[a..<max(a, b)]
         }
         var out: [Night] = []
+        let hrMaxFit = Fitness.maxHR(nights)        // for workout detection (heart-rate reserve)
         for (i, g) in groups.enumerated() {
             let onsetBand = Int(g.first!.onsetUnix), wake = Int(g.last!.offsetUnix)
             let inBedS = g.reduce(0) { $0 + $1.durationS }
@@ -101,7 +102,8 @@ final class Engine: ObservableObject {
             }
             let resp = Whoop5Experimental.respiratoryRate(inside.flatMap { $0.1.rrMs }).compactMap(\.breathsPerMin)
             let temps = inside.compactMap { $0.1.skinTempC }
-            let spo2 = Whoop5Experimental.spo2Windows(Array(inside)).compactMap(\.spo2Percent)
+            let spo2Windows = Whoop5Experimental.spo2Windows(Array(inside))
+            let spo2 = spo2Windows.compactMap(\.spo2Percent)
             let onset = onsetBand - Self.onsetLagS
             let nap = isNap(g)
             let nextMain = groups[(i + 1)...].first { !isNap($0) }
@@ -113,7 +115,7 @@ final class Engine: ObservableObject {
             let avgHR = mins.isEmpty ? nil : mins.values.reduce(0, +) / Double(mins.count)
             let hrMax = Profile.current.effectiveMaxHR, rest = rhr ?? 55
             let active = Double(mins.values.filter { ($0 - rest) / (hrMax - rest) >= 0.6 }.count)
-            out.append(Night(
+            var night = Night(
                 onset: onset, wake: wake, inBedMin: Double(inBedS) / 60, asleepMin: Double(inBedS) * 0.95 / 60,
                 hrv: Self.median(rmssds), rhr: rhr,
                 respRate: Self.median(resp), skinTempC: temps.isEmpty ? nil : temps.reduce(0, +) / Double(temps.count),
@@ -122,7 +124,28 @@ final class Engine: ObservableObject {
                 dayStrain: strain,
                 calories: Self.calories(hours: Double(next - onset) / 3600, avgHR: avgHR, strain: strain),
                 source: "band", steps: Self.steps(cycle), avgHR: avgHR, maxHR: mins.values.max(),
-                activeMin: active, isNap: nap))
+                activeMin: active, isNap: nap)
+            // sleep stages (estimate): stage shares of the asleep epochs applied to asleepMin
+            let periods = g.map { (Int($0.onsetUnix), Int($0.offsetUnix)) }
+            if let st = SleepStages.stage(slice(onsetBand, wake), periods: periods), st.asleepEpochs > 0 {
+                let share = { (k: Int) in Double(st.counts[k]) / Double(st.asleepEpochs) }
+                night.lightMin = night.asleepMin * share(1)
+                night.deepMin = night.asleepMin * share(2)
+                night.remMin = night.asleepMin * share(3)
+                night.awakeMin = max(0, night.inBedMin - night.asleepMin)
+                night.restorativePct = st.restorativePct
+                night.hypnoStart = st.start
+                night.hypnogram = SleepStages.encode(st.stages)
+            }
+            if let d = BreathingDips.count(spo2Windows) {
+                night.spo2Readings = d.readings
+                night.spo2Dips = d.dips
+            }
+            if !nap {
+                night.workouts = WorkoutDetector.detect(minutes: mins, stepsPerMinute: WorkoutDetector.stepsPerMinute(cycle),
+                                                        rest: rest, maxHR: hrMaxFit)
+            }
+            out.append(night)
         }
         return out
     }
@@ -146,6 +169,8 @@ final class Engine: ObservableObject {
             // skin temp deviation vs the previous 30 nights
             let temps = prior.suffix(30).compactMap(\.skinTempC)
             if let t = n.skinTempC, temps.count >= 3 { n.skinTempDev = t - temps.reduce(0, +) / Double(temps.count) }
+            // illness early warning: skin temp, resting HR, breathing rate vs the previous 30 nights
+            n.illnessSigns = Illness.check(n, prior: Array(prior))?.signs
             // recovery: HRV vs personal baseline, sleep vs own average, resting HR vs own average
             let hrvs = prior.suffix(30).compactMap(\.hrv) + (prior.count < 14 ? whoop.suffix(30).compactMap(\.hrv) : [])
             let rhrs = prior.suffix(30).compactMap(\.rhr) + (prior.count < 14 ? whoop.suffix(30).compactMap(\.rhr) : [])

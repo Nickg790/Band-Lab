@@ -16,12 +16,13 @@ struct TrendsView: View {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f
     }()
 
-    private func points(_ band: KeyPath<Night, Double?>, _ whoop: KeyPath<WhoopDay, Double?>) -> [Point] {
+    /// `whoop` nil = band nights only (e.g. sleep stages, which the WHOOP import doesn't carry).
+    private func points(_ band: KeyPath<Night, Double?>, _ whoop: KeyPath<WhoopDay, Double?>?) -> [Point] {
         let start = Calendar.current.date(byAdding: .day, value: -range, to: Date())!
         let b = engine.nights.compactMap { n in n[keyPath: band].map { Point(date: n.date, value: $0, source: "Band") } }
         let bandDays = Set(b.map { Self.dayFormat.string(from: $0.date) })
         let w = engine.whoopDays.compactMap { d -> Point? in
-            guard !bandDays.contains(d.day), let v = d[keyPath: whoop], let date = Self.dayFormat.date(from: d.day)
+            guard let whoop, !bandDays.contains(d.day), let v = d[keyPath: whoop], let date = Self.dayFormat.date(from: d.day)
             else { return nil }
             return Point(date: date, value: v, source: "WHOOP history")
         }
@@ -50,6 +51,9 @@ struct TrendsView: View {
                     chart("Resting heart rate", "bpm", points(\.rhr, \.rhr))
                     chart("Sleep performance", "%", points(\.sleepPerformanceOpt, \.sleepPerformance), color: Theme.sleepPerformance)
                     chart("Day strain", "", points(\.dayStrain, \.strain))
+                    chart("Restorative sleep · estimate", "%", points(\.restorativePct, nil))
+                    Text("Restorative sleep = deep + REM share of your sleep, estimated from the band's heart rate, HRV and movement (tuned to your long-term WHOOP averages).")
+                        .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding()
             }

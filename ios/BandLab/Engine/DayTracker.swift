@@ -16,6 +16,7 @@ struct DayLive: Equatable {
     var stressAverage: Double?
     var highStressMinutes: Int
     var updated: Date
+    var workouts: [Workout] = []    // automatically detected workouts so far today
 }
 
 final class DayTracker: ObservableObject {
@@ -62,13 +63,16 @@ final class DayTracker: ObservableObject {
             let stress = Stress.minutes(rows[...], nights: Engine.shared.nights).filter { !$0.active }
             let scored = stress.compactMap(\.value)
             let recentStress = stress.suffix(10).compactMap(\.value).last
+            let workouts = WorkoutDetector.detect(minutes: minutes, stepsPerMinute: WorkoutDetector.stepsPerMinute(rows[...]),
+                                                  rest: rest, maxHR: hrMax)
             let day = DayLive(start: Date(timeIntervalSince1970: TimeInterval(start)), strain: strain,
                               calories: Engine.calories(hours: hours, avgHR: avg, strain: strain),
                               steps: rows.isEmpty ? nil : Engine.steps(rows[...]), avgHR: avg,
                               maxHR: minutes.values.max(), zoneMinutes: zones,
                               stressNow: recentStress,
                               stressAverage: scored.isEmpty ? nil : scored.reduce(0, +) / Double(scored.count),
-                              highStressMinutes: scored.filter { $0 >= 67 }.count, updated: Date())
+                              highStressMinutes: scored.filter { $0 >= 67 }.count, updated: Date(),
+                              workouts: workouts)
             DispatchQueue.main.async { self.today = day }
         }
     }

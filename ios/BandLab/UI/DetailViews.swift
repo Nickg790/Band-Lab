@@ -85,6 +85,23 @@ struct RecoveryDetail: View {
                             color: abs(d) < 0.5 ? Theme.green : abs(d) < 1 ? Theme.yellow : Theme.red)
                     }
                 }
+                if let c = Illness.check(n, prior: prior) {
+                    let signs = n.illnessSigns ?? c.signs
+                    Section("Early-warning signs (vs your last 30 nights)") {
+                        if signs >= 2 {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(Illness.title(signs), systemImage: "exclamationmark.triangle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(signs >= 3 ? Theme.red : Theme.yellow)
+                                Text(Illness.advice(signs)).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        IllnessSigns(check: c)
+                        Text("Skin temperature up ≥ 0.5 °C, resting heart rate up ≥ 3 bpm and breathing rate up ≥ 1 /min together can be an early sign your body is fighting something. A rule of thumb, not a diagnosis.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 Section {
                     Text("Recovery compares tonight's HRV and resting heart rate with your own recent baseline, adjusted for how well you slept. HRV well above your normal and a low resting heart rate mean your body has bounced back.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -164,9 +181,27 @@ struct SleepDetail: View {
                 Section("Heart rate overnight") {
                     HRChart(points: series.points, color: Theme.sleep)
                 }
-                Section {
-                    Text("Sleep stages (light, deep, REM) are coming: the model is being trained on your two years of WHOOP sleep data.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                if let h = n.hypnogram, let start = n.hypnoStart {
+                    Section("Sleep stages · estimate") {
+                        HypnogramChart(segments: SleepStages.segments(h, start: start))
+                            .padding(.vertical, 4)
+                        StageBreakdown(night: n, prior: prior)
+                        Text(StageStyle.note).font(.footnote).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Section {
+                        Text("Sleep stages (an estimate) appear for nights scored with band data after this update.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if let readings = n.spo2Readings {
+                    let dips = n.spo2Dips ?? 0
+                    Section("Breathing dips") {
+                        Row(name: "Blood-oxygen readings", value: "\(readings)")
+                        Row(name: "Dips (< 90 % or 3+ below your median)", value: "\(dips)",
+                            color: dips > 0 ? Theme.yellow : Theme.green)
+                        Text(BreathingDips.note).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             } else {
                 Text("No night yet")
@@ -183,6 +218,15 @@ struct StrainDetail: View {
     let night: Night?
     let prior: [Night]
     @StateObject private var series = SeriesLoader()
+    @EnvironmentObject var engine: Engine
+    @EnvironmentObject var tracker: DayTracker
+
+    /// Detected workouts: live for the latest day, stored for earlier days.
+    private var workouts: [Workout] {
+        guard let n = night else { return [] }
+        if n.onset == engine.nights.last?.onset, let today = tracker.today { return today.workouts }
+        return n.workouts ?? []
+    }
 
     private var zones: [Double] {
         guard !series.points.isEmpty else { return [] }
@@ -218,6 +262,22 @@ struct StrainDetail: View {
                     Row(name: "Peak heart rate", value: n.maxHR.map { String(format: "%.0f bpm", $0) } ?? "–")
                 }
                 Section("Heart rate") { HRChart(points: series.points, color: Theme.strain) }
+                Section("Activities · detected automatically") {
+                    if workouts.isEmpty {
+                        Text("No workouts detected (10+ minutes mostly at 50 %+ of your heart-rate reserve).")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(workouts) { w in
+                            VStack(spacing: 6) {
+                                WorkoutRow(workout: w)
+                                WorkoutZones(zones: w.zoneMinutes)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        Text("Type is a guess from step rate and heart rate; strain and calories are estimates for that period.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 if !zones.isEmpty {
                     Section("Time in heart-rate zones") {
                         let colors: [Color] = [.gray, .blue, .teal, Theme.green, Theme.yellow, Theme.red]
