@@ -784,6 +784,10 @@ final class WakeGuard: ObservableObject {
         let manager = AlarmManager.shared
         var ids = Set(backupIDs.compactMap(UUID.init(uuidString:)))
         if let all = try? manager.alarms { ids.formUnion(all.map(\.id)) }
+        // never touch the extra (non-wake-up) alarm
+        if let extra = UserDefaults.standard.string(forKey: "extraPhoneAlarmID").flatMap(UUID.init(uuidString:)) {
+            ids.remove(extra)
+        }
         for id in ids { try? manager.cancel(id: id) }
         backupIDs = []
     }
@@ -808,4 +812,48 @@ extension WakeGuard {
 
     /// What the wake-up system is waiting for right now.
     var waitingFor: Date? { if case let .waiting(at) = phase { return at } else { return nil } }
+}
+
+extension WakeGuard {
+    /// A plain iPhone alarm (rings like the Clock app, even on silent) for the extra alarm. Calls back with a status.
+    func setExtraPhoneAlarm(at date: Date, done: @escaping (String) -> Void) {
+        #if canImport(AlarmKit)
+        if #available(iOS 26.0, *) {
+            Task {
+                let manager = AlarmManager.shared
+                if manager.authorizationState == .notDetermined { _ = try? await manager.requestAuthorization() }
+                guard manager.authorizationState == .authorized else { done("⚠️ iPhone alarms not allowed"); return }
+                if let old = UserDefaults.standard.string(forKey: "extraPhoneAlarmID").flatMap(UUID.init(uuidString:)) {
+                    try? manager.cancel(id: old)
+                }
+                let stop = AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle")
+                let alert = AlarmPresentation.Alert(title: "Band Lab alarm", stopButton: stop)
+                let attributes = AlarmAttributes<WakeMetadata>(presentation: AlarmPresentation(alert: alert), tintColor: .blue)
+                let id = UUID()
+                do {
+                    _ = try await manager.schedule(id: id, configuration: .alarm(schedule: .fixed(date), attributes: attributes))
+                    UserDefaults.standard.set(id.uuidString, forKey: "extraPhoneAlarmID")
+                    let held = ((try? manager.alarms) ?? []).contains { $0.id == id }
+                    let f = DateFormatter(); f.dateFormat = "HH:mm"
+                    done(held ? "iPhone alarm set for \(f.string(from: date)) ✓" : "⚠️ iOS accepted it but doesn't list it")
+                } catch {
+                    done("⚠️ iOS refused the iPhone alarm (\(error.localizedDescription))")
+                }
+            }
+            return
+        }
+        #endif
+        done("iPhone alarms need iOS 26")
+    }
+
+    func cancelExtraPhoneAlarm() {
+        #if canImport(AlarmKit)
+        if #available(iOS 26.0, *) {
+            if let id = UserDefaults.standard.string(forKey: "extraPhoneAlarmID").flatMap(UUID.init(uuidString:)) {
+                try? AlarmManager.shared.cancel(id: id)
+            }
+        }
+        #endif
+        UserDefaults.standard.removeObject(forKey: "extraPhoneAlarmID")
+    }
 }

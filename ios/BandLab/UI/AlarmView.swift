@@ -28,6 +28,7 @@ struct AlarmView: View {
     var body: some View {
         Form {
             Section { NavigationLink { AlarmCheckView() } label: { Label("Alarm check — see exactly what's armed", systemImage: "checklist.checked") } }
+            ExtraAlarmSection()
             // 1. Alarm: on, time, days
             Section {
                 Toggle("Band alarm", isOn: $alarm.enabled).font(.headline)
@@ -651,6 +652,59 @@ struct AlarmCheckView: View {
                 phoneAlarms = await wake.heldPhoneAlarms()
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
+        }
+    }
+}
+
+/// A plain one-off alarm, separate from the wake-up alarm: the band (its own slot 2) and/or an iPhone alarm at the
+/// same time. No anti-snooze, no steps. Handy for naps, reminders, and for testing that alarms really fire.
+struct ExtraAlarmSection: View {
+    @EnvironmentObject var link: BandLink
+    @State private var time = Date().addingTimeInterval(180)
+    @State private var useBand = true
+    @State private var usePhone = true
+    @State private var phoneNote = ""
+
+    var body: some View {
+        Section {
+            DatePicker("Ring at", selection: $time, displayedComponents: .hourAndMinute)
+            Toggle("Band vibration", isOn: $useBand)
+            Toggle("iPhone alarm (rings even on silent)", isOn: $usePhone)
+            HStack {
+                Button("In 2 min") { set(Date().addingTimeInterval(120)) }.buttonStyle(.bordered)
+                Button("In 5 min") { set(Date().addingTimeInterval(300)) }.buttonStyle(.bordered)
+                Spacer()
+                Button("Set") { set(nextOccurrence(time)) }.buttonStyle(.borderedProminent)
+            }
+            if !link.extraAlarmNote.isEmpty && useBand { Text("Band: " + link.extraAlarmNote).font(.footnote) }
+            if !phoneNote.isEmpty && usePhone { Text(phoneNote).font(.footnote) }
+            Button("Cancel extra alarm", role: .destructive) {
+                link.cancelExtraAlarm()
+                WakeGuard.shared.cancelExtraPhoneAlarm()
+                phoneNote = "iPhone alarm cancelled"
+            }
+        } header: { Text("Extra alarm (not the wake-up alarm)") } footer: {
+            Text("A plain one-time alarm — no steps, no anti-snooze, and it doesn't touch your wake-up alarm. Use it to test that the band and iPhone alarms really go off: set one for 2 minutes from now and wait.")
+        }
+    }
+
+    /// The chosen clock time today, or tomorrow if it has passed; at least 70 s ahead (the band needs 60 s).
+    private func nextOccurrence(_ t: Date) -> Date {
+        let cal = Calendar.current
+        let c = cal.dateComponents([.hour, .minute], from: t)
+        var d = cal.date(bySettingHour: c.hour ?? 0, minute: c.minute ?? 0, second: 0, of: Date()) ?? t
+        if d < Date().addingTimeInterval(70) { d = cal.date(byAdding: .day, value: 1, to: d) ?? d }
+        return d
+    }
+
+    private func set(_ date: Date) {
+        let d = max(date, Date().addingTimeInterval(70))
+        time = d
+        let cfg = AlarmConfig.current
+        if useBand { link.setExtraAlarm(at: d, effects: cfg.effects, seconds: min(60, cfg.durationSeconds)) }
+        if usePhone {
+            phoneNote = "Setting the iPhone alarm…"
+            WakeGuard.shared.setExtraPhoneAlarm(at: d) { note in DispatchQueue.main.async { phoneNote = note } }
         }
     }
 }

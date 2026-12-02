@@ -48,6 +48,8 @@ final class BandLink: NSObject, ObservableObject {
     @Published private(set) var historyLocked = UserDefaults.standard.bool(forKey: "historyLocked")
     @Published private(set) var log: [String] = []
     @Published private(set) var alarmNote = ""
+    /// Status of the extra (non-wake-up) alarm in band slot 2.
+    @Published private(set) var extraAlarmNote = ""
 
     static let whoopService = CBUUID(string: "FD4B0001-CCE1-4033-93CE-002D5875F58A")
     static let toBandChar = CBUUID(string: "FD4B0002-CCE1-4033-93CE-002D5875F58A")
@@ -83,6 +85,7 @@ final class BandLink: NSObject, ObservableObject {
     private var rrWindow: [Int] = []
     private var lastLiveSaved = 0
     private var pendingAlarm: (fire: Date, pattern: [UInt8])?
+    private var extraPending = false               // the next alarm replies belong to slot 2
     /// Band clock minus phone clock, in seconds (band time = phone time + offset).
     private(set) var clockOffset = 0
     private var lastTickPost = Date.distantPast
@@ -231,9 +234,13 @@ final class BandLink: NSObject, ObservableObject {
 
     private func alarmReply(_ c: CommandResponse) {
         let hex = c.body.map { String(format: "%02x", $0) }.joined()
-        note("band cmd \(c.command) result \(c.result) body \(hex)")
+        note("band cmd \(c.command) result \(c.result) body \(hex)\(extraPending ? " (extra alarm)" : "")")
         let status = c.body.count >= 2 ? Int(c.body[1]) : 0
         let statusName = status < Self.alarmStatus.count ? Self.alarmStatus[status] : "code \(status)"
+        if extraPending && (c.command == Cmd.setAlarm.rawValue || c.command == Cmd.getAlarm.rawValue) {
+            extraReply(c, status: status, statusName: statusName)
+            return
+        }
         switch c.command {
         case Cmd.setAlarm.rawValue where c.result != 2:
             guard let p = pendingAlarm else { return }
@@ -266,6 +273,48 @@ final class BandLink: NSObject, ObservableObject {
         default:
             break
         }
+    }
+
+    // MARK: extra alarm (slot 2, independent of the wake-up alarm in slot 1)
+
+    /// A plain one-off alarm on the band's slot 2: rings by itself at `date` with these effects for `seconds`.
+    func setExtraAlarm(at date: Date, effects: [UInt8], seconds: Int) {
+        q.async {
+            guard self.dataChannel else { self.publish { self.extraAlarmNote = "Band not connected" }; return }
+            let e = Array((effects + [UInt8](repeating: 0, count: 8)).prefix(8))
+            let t = UInt32(Int(date.timeIntervalSince1970) + self.clockOffset)
+            let time: [UInt8] = [UInt8(t & 0xFF), UInt8(t >> 8 & 0xFF), UInt8(t >> 16 & 0xFF), UInt8(t >> 24)]
+            self.extraPending = true
+            self.send(.setAlarm, [4, 2] + time + [0, 0] + e + [0, 0, 7, UInt8(max(5, min(250, seconds)))] + [0])
+            self.q.asyncAfter(deadline: .now() + 1) { self.extraPending = true; self.send(.getAlarm, [4, 2]) }
+            self.publish { self.extraAlarmNote = "Setting the band for \(Self.dayTime.string(from: date))…" }
+        }
+    }
+
+    func cancelExtraAlarm() {
+        q.async {
+            self.extraPending = false
+            if self.dataChannel { self.send(.disableAlarm, [2, 2]) }
+            self.publish { self.extraAlarmNote = "Extra alarm off" }
+        }
+    }
+
+    private func extraReply(_ c: CommandResponse, status: Int, statusName: String) {
+        if c.command == Cmd.setAlarm.rawValue {
+            if !(c.result == 1 && status <= 1) {
+                extraPending = false
+                publish { self.extraAlarmNote = "The band refused it (\(statusName))" }
+            }
+            return
+        }
+        extraPending = false
+        guard c.result == 1, c.body.count >= 6, c.body[0] == 4 else {
+            publish { self.extraAlarmNote = "No confirmation from the band" }
+            return
+        }
+        let t = Int(UInt32(c.body[2]) | UInt32(c.body[3]) << 8 | UInt32(c.body[4]) << 16 | UInt32(c.body[5]) << 24)
+        let when = Self.dayTime.string(from: Date(timeIntervalSince1970: TimeInterval(t - clockOffset)))
+        publish { self.extraAlarmNote = c.body[1] == 1 ? "Band armed for \(when) ✓" : "The band reports it isn't armed" }
     }
 
     /// Forget the band and search again (after re-pairing in pairing mode).
