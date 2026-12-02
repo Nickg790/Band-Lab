@@ -41,6 +41,11 @@ struct TrendsView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
+                    // Weekly report: last 7 days vs the 7 before (Reports/WeeklyReport*.swift)
+                    NavigationLink { WeeklyReportScreen() } label: {
+                        WeeklyReportCard(report: WeeklyReport(nights: engine.nights, checkIns: []))
+                    }
+                    .buttonStyle(.plain)
                     Picker("Range", selection: $range) {
                         Text("30 days").tag(30); Text("90 days").tag(90); Text("1 year").tag(365); Text("All").tag(3650)
                     }
@@ -59,6 +64,8 @@ struct TrendsView: View {
             }
             .navigationTitle("Trends")
         }
+        // Keeps the repeating Sunday "weekly report" reminder scheduled (or removed) to match its setting.
+        .task { WeeklyReportNotifier.refresh() }
     }
 
     @ViewBuilder
