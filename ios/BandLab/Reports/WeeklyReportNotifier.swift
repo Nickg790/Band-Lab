@@ -10,7 +10,7 @@ enum WeeklyReportNotifier {
     /// UserDefaults key for the weekly reminder. Missing = on.
     static let enabledKey = "weeklyReport.enabled"
     /// UserDefaults key for the morning summary notification (read by Reports/MorningSummary*). Missing = on.
-    static let morningSummaryKey = "morningSummary.enabled"
+    static let morningSummaryKey = MorningSummary.enabledKey     // one shared switch
 
     private static let requestID = "weeklyReport.sunday"
 

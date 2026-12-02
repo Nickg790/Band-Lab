@@ -14,6 +14,7 @@ struct BandLabApp: App {
         BandAlerts.shared.start()
         WidgetBridge.shared.start()
         CloudBackup.shared.start()
+        WeeklyReportNotifier.refresh()
     }
 
     var body: some Scene {
