@@ -249,6 +249,25 @@ async def run(args) -> int:
             else:
                 print("link went idle before the end: run `python download.py backfill --resume`", flush=True)
 
+        elif args.mode == "restore":
+            # Abandon an unfinished backfill: put the sync position back where it was before the rewind.
+            if not os.path.exists(STATE):
+                print("no unfinished backfill to undo")
+                return 4
+            state = json.load(open(STATE))
+            await b.send(SEND_HISTORY, b"\x00")
+            if not await first_end(b):
+                print("band sent no first chunk")
+                return 5
+            await b.send(HISTORY_RESULT, b"\x01" + struct.pack("<II", state["restore_page"], state["restore_wrap"]))
+            await asyncio.sleep(1)
+            check = await b.data_range()
+            if check and check["trim_page"] == state["restore_page"]:
+                os.remove(STATE)
+                print(f"sync position restored to {state['restore_page']}:{state['restore_wrap']}", flush=True)
+            else:
+                print("trim did not move as expected; state file kept", flush=True)
+
         await b.send(ABORT, b"\x00")
         await asyncio.sleep(1)
         after = await b.data_range()
@@ -275,7 +294,7 @@ def stats() -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["sync", "backfill", "stats"])
+    ap.add_argument("mode", choices=["sync", "backfill", "restore", "stats"])
     ap.add_argument("--address", default=ADDRESS)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--margin-pages", type=int, default=3000, help="skip this many of the very oldest pages")
