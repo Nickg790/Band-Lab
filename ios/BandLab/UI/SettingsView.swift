@@ -50,21 +50,26 @@ struct SettingsView: View {
                     Text("Raw second-by-second data is stored compressed (about 3 MB a day) and removed after this many days. Nightly results, trends and check-ins are kept forever (a few KB a day).")
                 }
                 Section {
-                    Button("Import WHOOP export (physiological_cycles.csv)") { importing = true }
+                    Button("Import WHOOP export (physiological_cycles.csv or its folder)") { importing = true }
                     LabeledContent("Imported days", value: "\(engine.whoopDays.count)")
                     Button("Recompute all nights") { engine.recompute(days: rawDays) }
                     if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
-                } header: { Text("History") }
+                } header: { Text("History") } footer: {
+                    Text("Your WHOOP history comes built into the app. Import is only needed for a newer WHOOP export.")
+                }
             }
             .navigationTitle("More")
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.commaSeparatedText, .plainText, .data]) { result in
-                guard case let .success(url) = result else { return }
-                let ok = url.startAccessingSecurityScopedResource()
-                defer { if ok { url.stopAccessingSecurityScopedResource() } }
-                let days = WhoopImport.cycles(from: url)
-                Store.shared.saveWhoopDays(days)
-                engine.reloadWhoop()
-                message = "Imported \(days.count) days"
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.commaSeparatedText, .plainText, .folder, .data]) { result in
+                switch result {
+                case .failure(let e): message = "Couldn't open it: \(e.localizedDescription)"
+                case .success(let url):
+                    message = "Reading…"
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let r = WhoopImport.load(url)
+                        if !r.days.isEmpty { Store.shared.saveWhoopDays(r.days) }
+                        DispatchQueue.main.async { engine.reloadWhoop(); message = r.message }
+                    }
+                }
             }
             .onAppear { size = Store.shared.fileSize() }
         }
@@ -96,17 +101,49 @@ struct LogView: View {
 
 /// Reads WHOOP's physiological_cycles.csv in any app language: columns are taken by position.
 enum WhoopImport {
-    static func cycles(from url: URL) -> [WhoopDay] {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+    /// Reads a picked file or folder (cloud files are downloaded first) and says exactly what happened.
+    static func load(_ picked: URL) -> (days: [WhoopDay], message: String) {
+        let scoped = picked.startAccessingSecurityScopedResource()
+        defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
+        var url = picked
+        if (try? picked.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            let files = (try? FileManager.default.contentsOfDirectory(at: picked, includingPropertiesForKeys: nil)) ?? []
+            guard let csv = files.first(where: { $0.lastPathComponent.lowercased() == "physiological_cycles.csv" })
+            else { return ([], "That folder has no physiological_cycles.csv in it") }
+            url = csv
+        }
+        if url.pathExtension.lowercased() == "zip" {
+            return ([], "That's the zip — open it in Files first (tap it), then pick physiological_cycles.csv inside")
+        }
+        var data: Data?, readError: Error?
+        var coordError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [.withoutChanges], error: &coordError) { u in
+            do { data = try Data(contentsOf: u) } catch { readError = error }
+        }
+        guard let data else {
+            return ([], "Couldn't read the file: \(readError?.localizedDescription ?? coordError?.localizedDescription ?? "unknown error")")
+        }
+        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16)
+                ?? String(data: data, encoding: .isoLatin1) else { return ([], "The file isn't readable text") }
         let rows = parse(text)
-        guard rows.count > 1, rows[0].count >= 26 else { return [] }
-        return rows.dropFirst().compactMap { r -> WhoopDay? in
+        guard rows.count > 1 else { return ([], "The file is empty (\(data.count) bytes)") }
+        guard rows[0].count >= 26 else {
+            return ([], "This isn't physiological_cycles.csv (it has \(rows[0].count) columns, expected 26)")
+        }
+        let days = cycles(rows)
+        return (days, days.isEmpty ? "No days found in the file" : "Imported \(days.count) days ✓")
+    }
+
+    static func cycles(_ rows: [[String]]) -> [WhoopDay] {
+        rows.dropFirst().compactMap { r -> WhoopDay? in
             guard r.count >= 26, r[0].count >= 10 else { return nil }
             func d(_ i: Int) -> Double? { Double(r[i].replacingOccurrences(of: ",", with: ".")) }
             // day = the morning the recovery belongs to (wake time when present, else cycle start)
             let day = String((r[13].isEmpty ? r[0] : r[13]).prefix(10))
             return WhoopDay(day: day, recovery: d(3), hrv: d(5), rhr: d(4), sleepPerformance: d(14),
-                            asleepMin: d(16), strain: d(8), calories: d(9))
+                            asleepMin: d(16), strain: d(8), calories: d(9),
+                            skinTemp: d(6), spo2: d(7), maxHR: d(10), avgHR: d(11), respRate: d(15),
+                            inBedMin: d(17), lightMin: d(18), deepMin: d(19), remMin: d(20), awakeMin: d(21))
         }
     }
 

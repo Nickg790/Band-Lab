@@ -29,6 +29,25 @@ final class Store {
         CREATE TABLE IF NOT EXISTS whoop_days (day TEXT PRIMARY KEY, json TEXT);
         """)
         migrateLegacyRecords()
+        seedBundledWhoopHistory()
+    }
+
+    /// The WHOOP history (physiological_cycles.csv, converted on the PC) is added to the app file before install,
+    /// so it never sits on GitHub. Load it once — and again whenever a newer file is bundled.
+    private func seedBundledWhoopHistory() {
+        guard let file = Bundle.main.url(forResource: "whoop_days", withExtension: "json"),
+              let data = try? Data(contentsOf: file),
+              let days = try? JSONDecoder().decode([WhoopDay].self, from: data), !days.isEmpty else { return }
+        let stamp = "\(data.count)-\(days.last?.day ?? "")"
+        guard UserDefaults.standard.string(forKey: "bundledWhoopStamp") != stamp else { return }
+        exec("BEGIN")
+        for d in days {
+            if let j = try? JSONEncoder().encode(d), let json = String(data: j, encoding: .utf8) {
+                run("INSERT OR REPLACE INTO whoop_days VALUES (?,?)", [d.day, json])
+            }
+        }
+        exec("COMMIT")
+        UserDefaults.standard.set(stamp, forKey: "bundledWhoopStamp")
     }
 
     /// Version 0.1 stored every frame uncompressed in `records`: move them into compressed chunks once.

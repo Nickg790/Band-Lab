@@ -86,6 +86,17 @@ struct WhoopDay: Codable, Equatable {
     var asleepMin: Double?
     var strain: Double?
     var calories: Double?
+    // added Dec 2026 (optional, so older saved days still decode)
+    var skinTemp: Double? = nil
+    var spo2: Double? = nil
+    var maxHR: Double? = nil
+    var avgHR: Double? = nil
+    var respRate: Double? = nil
+    var inBedMin: Double? = nil
+    var lightMin: Double? = nil
+    var deepMin: Double? = nil
+    var remMin: Double? = nil
+    var awakeMin: Double? = nil
 }
 
 enum JournalQuestion: String, CaseIterable, Identifiable {
