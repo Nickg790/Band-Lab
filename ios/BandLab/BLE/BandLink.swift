@@ -256,10 +256,13 @@ final class BandLink: NSObject, ObservableObject {
                 publish { self.alarmNote = "The band refused the alarm (\(statusName)). Try another pattern." }
             }
         case Cmd.getAlarm.rawValue where c.result == 1 && c.body.count >= 6 && c.body[0] == 4:
-            let active = c.body[1] == 1
+            // Reply: [04][slot][u32 alarm time]… (byte 1 is the slot, confirmed 3 Dec 2026 with slot 2). Armed = the
+            // band holds a future time for slot 1.
             let t = Int(UInt32(c.body[2]) | UInt32(c.body[3]) << 8 | UInt32(c.body[4]) << 16 | UInt32(c.body[5]) << 24)
-            let when = Self.dayTime.string(from: Date(timeIntervalSince1970: TimeInterval(t - clockOffset)))
-            publish { self.alarmNote = active ? "Armed on the band for \(when) ✓" : "The band reports no alarm armed" }
+            let at = Date(timeIntervalSince1970: TimeInterval(t - clockOffset))
+            let when = Self.dayTime.string(from: at)
+            let armed = c.body[1] == Self.alarmSlot && t > 0 && at > Date()
+            publish { self.alarmNote = armed ? "Armed on the band for \(when) ✓" : "The band reports no upcoming alarm" }
         case Cmd.runHaptics.rawValue, Cmd.runAlarm.rawValue:
             if c.result != 1 && c.result != 2 {
                 publish { self.alarmNote = "The band didn't play it (\(statusName))." }
@@ -323,8 +326,10 @@ final class BandLink: NSObject, ObservableObject {
             return
         }
         let t = Int(UInt32(c.body[2]) | UInt32(c.body[3]) << 8 | UInt32(c.body[4]) << 16 | UInt32(c.body[5]) << 24)
-        let when = Self.dayTime.string(from: Date(timeIntervalSince1970: TimeInterval(t - clockOffset)))
-        publish { self.extraAlarmNote = c.body[1] == 1 ? "Band armed for \(when) ✓" : "The band reports it isn't armed" }
+        let at = Date(timeIntervalSince1970: TimeInterval(t - clockOffset))
+        let when = Self.dayTime.string(from: at)
+        let armed = c.body[1] == 2 && t > 0 && at > Date()
+        publish { self.extraAlarmNote = armed ? "Band armed for \(when) ✓" : "The band reports no upcoming alarm" }
     }
 
     /// Forget the band and search again (after re-pairing in pairing mode).
