@@ -62,9 +62,14 @@ struct AlarmView: View {
                 Toggle("Anti-snooze", isOn: $alarm.antiSnooze)
                 if alarm.antiSnooze {
                     Stepper("Walk \(alarm.stepsToDismiss) steps to turn it off", value: $alarm.stepsToDismiss, in: 20...300, step: 10)
+                    Toggle("Catch me falling back asleep", isOn: $alarm.relapseWatch)
+                    if alarm.relapseWatch {
+                        Stepper("Watch for \(alarm.watchMinutes) min after I'm up", value: $alarm.watchMinutes, in: 5...60, step: 5)
+                    }
                 }
             } header: { Text("Make sure I get up") } footer: {
-                Text("After the alarm, the band keeps buzzing every minute and the iPhone backup alarms keep coming until the band counts \(alarm.stepsToDismiss) steps — or you solve the wake-up check in the app. Turning off a phone alarm doesn't count. Gives up after 45 minutes.")
+                Text("After the alarm, the band re-buzzes about every minute and the iPhone backup alarms keep coming until the band counts \(alarm.stepsToDismiss) steps, or you solve the wake-up check. Double-tap the band to pause it for 1 minute. Stopping a phone alarm doesn't count."
+                     + (alarm.relapseWatch ? " Once you're up, the band watches for \(alarm.watchMinutes) min: if you lie back down and go still, everything starts again." : ""))
             }
 
             Section {
@@ -165,6 +170,10 @@ struct WakeUpView: View {
             Text("Good morning").font(.largeTitle.weight(.bold))
             Text("Get up and walk — the alarms stop at \(target) steps.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            if wake.pausedUntil > Date() {
+                Text("Paused by double-tap until " + wake.pausedUntil.formatted(date: .omitted, time: .shortened))
+                    .font(.footnote).foregroundStyle(Theme.yellow)
+            }
             ZStack {
                 Circle().stroke(Theme.line, lineWidth: 12)
                 Circle().trim(from: 0, to: CGFloat(min(1, Double(wake.stepsSinceAlarm) / Double(target))))

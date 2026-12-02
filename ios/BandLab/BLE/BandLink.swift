@@ -143,6 +143,9 @@ final class BandLink: NSObject, ObservableObject {
 
     func noteFromGuard(_ s: String) { q.async { self.note(s) } }
 
+    /// Stop the band vibrating right now (no re-arming: used while a morning is in progress).
+    func stopBuzz() { q.async { if self.dataChannel { self.send(.stopHaptics, [1]) } } }
+
     func stopVibration() {
         q.async {
             self.send(.stopHaptics, [1])
@@ -353,6 +356,9 @@ final class BandLink: NSObject, ObservableObject {
             onLive(hr: Int(r.heartRate), rr: r.rrMs, unix: Int(r.unix), source: "band")
         case let .event(e):
             Store.shared.saveEvent(unix: e.unix, name: e.name)
+            // A double-tap happening now (not one replayed from stored history) pauses the wake-up buzz.
+            let bandNow = Int(Date().timeIntervalSince1970) + clockOffset
+            if e.number == 14 && abs(Int(e.unix) - bandNow) < 60 { WakeGuard.shared.doubleTap() }
             if e.name.contains("ALARM_EXECUTED") || e.number == 57 {
                 note("alarm rang")
                 q.asyncAfter(deadline: .now() + 90) { self.applyAlarm(AlarmConfig.current, force: true) }
