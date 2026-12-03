@@ -49,7 +49,7 @@ struct LiveBackdrop: View {
 
     var body: some View {
         ZStack {
-            Color.black
+            Theme.bg
             RadialGradient(colors: [tint.opacity(0.22), .clear], center: .top, startRadius: 0, endRadius: 420)
         }
         .ignoresSafeArea()
@@ -62,33 +62,26 @@ struct LiveGlowCard: View {
     let tint: Color
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 22)
+        let shape = RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
         return ZStack {
             shape.fill(Theme.card)
             shape.fill(RadialGradient(colors: [tint.opacity(0.32), .clear], center: .top,
                                       startRadius: 0, endRadius: 240))
-            shape.stroke(tint.opacity(0.28), lineWidth: 1)
+            shape.strokeBorder(tint.opacity(0.28), lineWidth: 1)
         }
     }
 }
 
-/// Section title with a live dot (when live) and the ⓘ explanation button.
+/// The shared SectionHeader (title + ⓘ) with a red LIVE pill while the value is streaming.
 struct LivePanelHeader: View {
     let title: String
     let info: MetricInfo
     var live: Bool = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(title.uppercased()).font(.caption.weight(.bold)).tracking(1.2).foregroundStyle(.secondary)
-            if live {
-                HStack(spacing: 4) {
-                    Circle().fill(Theme.red).frame(width: 6, height: 6)
-                    Text("LIVE").font(.caption2.weight(.heavy)).foregroundStyle(Theme.red)
-                }
-            }
-            Spacer()
-            MetricInfoButton(info)
+        HStack(spacing: 6) {
+            SectionHeader(title, info: info)
+            if live { PillLabel("LIVE", color: Theme.red).padding(.top, 8) }
         }
     }
 }
@@ -144,7 +137,7 @@ struct LiveHeartHero: View {
             VStack(spacing: 2) {
                 LivePulsingHeart(bpm: bpm, color: color)
                 Text(shown.map(String.init) ?? "--")
-                    .font(.system(size: 84, weight: .heavy, design: .rounded)).monospacedDigit()
+                    .font(Theme.number(84, .heavy)).monospacedDigit()
                     .foregroundStyle(bpm == nil ? Color.primary.opacity(0.75) : color)
                     .contentTransition(.numericText())
                     .animation(.snappy, value: shown)
@@ -247,7 +240,7 @@ struct LiveInfoStrip: View {
                         MetricInfoButton(m).font(.caption)
                     }
                     .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(Theme.card, in: Capsule())
+                    .background(Theme.cardHigh, in: Capsule())
                 }
             }
         }
@@ -268,8 +261,7 @@ struct LiveAbout: View {
                 .font(.subheadline.weight(.semibold))
         }
         .tint(.secondary)
-        .padding()
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        .cardStyle()
     }
 
     private var content: some View {
@@ -333,7 +325,7 @@ struct MetricPanel: View {
         let suffix = (nowOverride != nil || freshness.note == nil) ? " · now" : " · last reading"
         return VStack(spacing: 4) {
             Text(f(value))
-                .font(.system(size: 76, weight: .heavy, design: .rounded)).monospacedDigit()
+                .font(Theme.number(76, .heavy)).monospacedDigit()
                 .foregroundStyle(valueColor ?? .primary)
                 .contentTransition(.numericText())
                 .animation(.snappy, value: value)
@@ -377,8 +369,7 @@ struct MetricPanel: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .padding()
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        .cardStyle()
     }
 
     private func box(_ name: String, _ value: String, color: Color? = nil) -> some View {
@@ -388,7 +379,7 @@ struct MetricPanel: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+        .cardStyle(padding: 0)
     }
 }
 
@@ -493,7 +484,7 @@ struct LiveSpO2Panel: View {
             let tint = Self.color(last.value)
             VStack(spacing: 4) {
                 Text(String(format: "%.0f", last.value))
-                    .font(.system(size: 76, weight: .heavy, design: .rounded)).monospacedDigit()
+                    .font(Theme.number(76, .heavy)).monospacedDigit()
                     .foregroundStyle(tint)
                 Text("% · latest reading").font(.headline).foregroundStyle(.secondary)
                 Text("Taken " + last.date.formatted(.dateTime.weekday(.wide).hour().minute()))
@@ -506,7 +497,7 @@ struct LiveSpO2Panel: View {
         } else {
             VStack(spacing: 8) {
                 Text(night?.spo2.map { String(format: "%.1f %%", $0) } ?? "–")
-                    .font(.system(size: 56, weight: .heavy, design: .rounded)).monospacedDigit()
+                    .font(Theme.number(56, .heavy)).monospacedDigit()
                 Text(night?.spo2 == nil
                      ? "No blood-oxygen readings yet. They arrive after the band syncs a night of sleep."
                      : "Last night's average. Individual readings will appear after the next refresh.")
@@ -541,8 +532,7 @@ struct LiveSpO2Panel: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .padding()
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        .cardStyle()
     }
 
     private var dotChart: some View {
@@ -575,6 +565,6 @@ struct LiveSpO2Panel: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        .background(Theme.cardHigh, in: RoundedRectangle(cornerRadius: 10))
     }
 }

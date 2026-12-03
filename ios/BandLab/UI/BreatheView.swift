@@ -73,8 +73,7 @@ struct BreatheView: View {
             Text("The band gives one short buzz when it's time to breathe in and a softer double buzz to breathe out, so you can close your eyes.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
-        .padding()
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .cardStyle()
     }
 
     /// The breathing circle, driven by the clock so it stays in step with the buzzes.
@@ -156,8 +155,7 @@ struct BreatheView: View {
                 .frame(height: 140)
             }
         }
-        .padding()
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .cardStyle()
     }
 
     @ViewBuilder private var controls: some View {
@@ -192,8 +190,7 @@ struct BreatheView: View {
             Text(value).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+        .cardStyle(padding: 12)
     }
 }
 
@@ -219,8 +216,7 @@ private struct ResultCard: View {
             Text("Start = first 15 s, end = last 15 s.").font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .cardStyle()
     }
 
     private func row(_ name: String, _ a: Double?, _ b: Double?, unit: String, change: Double?, color: Color) -> some View {

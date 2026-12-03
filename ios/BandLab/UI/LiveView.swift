@@ -439,8 +439,8 @@ struct LiveView: View {
             heroCard
             LiveVsUsualChips(items: chipItems)
             HStack {
-                stat("HRV (rolling)", hrvNow.map { String(format: "%.0f ms", $0) } ?? "–",
-                     color: verdict(hrvNow, .hrv).color, info: .hrv)
+                StatTile(icon: "waveform.path.ecg", label: "HRV (rolling)", value: hrvNow, unit: "ms",
+                         usual: LiveColors.usual(.hrv, stats.daytime), higherIsBetter: true, info: .hrv)
                 stat("Beat-to-beat", link.liveRR.isEmpty ? "–" : link.liveRR.map(String.init).joined(separator: ", ") + " ms")
             }
             heartChartCard
@@ -528,8 +528,7 @@ struct LiveView: View {
                 heartChart.frame(height: 170)
             }
         }
-        .padding()
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        .cardStyle()
     }
 
     /// Live heart rate; drag a finger across it to read the exact value and time.
@@ -579,8 +578,7 @@ struct LiveView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding()
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        .cardStyle()
     }
 
     /// Zone key under the big number, so the color is never the only signal.
@@ -623,8 +621,7 @@ struct LiveView: View {
                 .foregroundStyle(color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+        .cardStyle(padding: 12)
     }
 }
 

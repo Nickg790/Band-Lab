@@ -89,6 +89,7 @@ struct BandFeaturesView: View {
                 Text("Band buzzes need the band connected and Band Lab running in the background. Notifications appear even when the band is out of range.")
             }
         }
+        .screenBackground()
         .navigationTitle("Breathing, alerts & timer")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: stressOn) { _, _ in alerts.settingsChanged() }
