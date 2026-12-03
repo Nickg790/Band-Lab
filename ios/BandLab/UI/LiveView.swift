@@ -4,15 +4,41 @@ import Whoop5Protocol
 
 /// The last hour of band data, refreshed every 30 s while the Live screen is open (the band is synced every minute
 /// meanwhile, so skin temperature, breathing and motion are at most ~1–2 minutes old).
+///
+/// One shared instance that outlives the Live screen, so nothing is ever blank when you come back to it:
+/// - the last computed values are kept in memory and saved to UserDefaults, and shown immediately on open
+///   (even right after a cold start), while a fresh computation runs in the background;
+/// - every tab is computed together in one pass, so switching tabs never waits for anything;
+/// - a metric that comes back empty from a refresh (e.g. breathing, which needs ~60 s of beat-to-beat data) keeps
+///   its last known values, and the screen says when that reading was taken.
 final class LiveStats: ObservableObject {
-    struct Point: Identifiable { let id = UUID(); let date: Date; let value: Double }
-    struct Metric {
+    struct Point: Identifiable, Codable {
+        let id = UUID()
+        let date: Date
+        let value: Double
+        enum CodingKeys: String, CodingKey { case date, value }
+    }
+    struct Metric: Codable {
         var points: [Point] = []
         var latest: Double? { points.last?.value }
         var average: Double? { points.isEmpty ? nil : points.map(\.value).reduce(0, +) / Double(points.count) }
         var low: Double? { points.map(\.value).min() }
         var high: Double? { points.map(\.value).max() }
     }
+
+    /// What is saved between launches so the screen can paint immediately.
+    struct Snapshot: Codable {
+        var hr: Metric, hrv: Metric, resp: Metric, skin: Metric, motion: Metric, stress: Metric
+        var stepsLastHour: Int?
+        var state: String?
+        var newest: Date?
+        var computed: Date
+        var spo2: [Point]
+        var spo2Onset: Int?
+    }
+
+    static let shared = LiveStats()
+    private static let snapshotKey = "live.snapshot.v1"
 
     @Published var hr = Metric()
     @Published var hrv = Metric()
@@ -25,8 +51,29 @@ final class LiveStats: ObservableObject {
     @Published var newest: Date?
     /// Your usual awake day (Baselines.Daytime); every live color compares with this.
     @Published var daytime: Baselines.Daytime? = Baselines.daytime
+    /// When the values on screen were computed (nil = never).
+    @Published var computed: Date?
+    /// True while a background refresh is running.
+    @Published var refreshing = false
+    /// True until the first refresh of this app session finishes (values on screen come from the saved snapshot).
+    @Published var fromCache = true
+    /// Last main night's blood-oxygen readings (one per ~30 s measurement window), oldest first.
+    @Published var spo2: [Point] = []
+    /// Onset of the night `spo2` belongs to (so it is only recomputed when a new night arrives).
+    @Published var spo2Onset: Int?
+
     private var timer: Timer?
     private var observer: NSObjectProtocol?
+
+    private init() {
+        // Small JSON (a few hundred points): fast enough to read synchronously so the first frame has data.
+        if let data = UserDefaults.standard.data(forKey: Self.snapshotKey),
+           let s = try? JSONDecoder().decode(Snapshot.self, from: data) {
+            apply(s)
+        }
+        // Warm up shortly after launch so Live is already fresh the first time it's opened.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.refresh() }
+    }
 
     func start() {
         refresh()
@@ -44,12 +91,45 @@ final class LiveStats: ObservableObject {
 
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 
+    private func apply(_ s: Snapshot) {
+        hr = s.hr; hrv = s.hrv; resp = s.resp; skin = s.skin; motion = s.motion; stress = s.stress
+        stepsLastHour = s.stepsLastHour; state = s.state; newest = s.newest; computed = s.computed
+        spo2 = s.spo2; spo2Onset = s.spo2Onset
+    }
+
+    private var snapshot: Snapshot {
+        Snapshot(hr: hr, hrv: hrv, resp: resp, skin: skin, motion: motion, stress: stress,
+                 stepsLastHour: stepsLastHour, state: state, newest: newest, computed: computed ?? Date(),
+                 spo2: spo2, spo2Onset: spo2Onset)
+    }
+
+    /// How current a metric's newest point is, in words for the screen (nil note = current).
+    func freshness(_ m: Metric) -> LiveFreshness {
+        guard let last = m.points.last?.date else {
+            let loading = refreshing || computed == nil
+            return LiveFreshness(note: loading ? "Loading recent readings…" : nil, old: false)
+        }
+        let age = Date().timeIntervalSince(last)
+        if age > 4 * 60 {
+            let when = Calendar.current.isDateInToday(last)
+                ? last.formatted(date: .omitted, time: .shortened)
+                : last.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+            return LiveFreshness(note: "Last reading " + when + " · updating", old: age > 65 * 60)
+        }
+        if refreshing && fromCache { return LiveFreshness(note: "Updating…", old: false) }
+        return LiveFreshness(note: nil, old: false)
+    }
+
     func refresh() {
+        guard !refreshing else { return }
+        refreshing = true
+        let nights = Engine.shared.nights
+        let knownSpO2Onset = spo2Onset
         DispatchQueue.global(qos: .userInitiated).async {
             let now = Int(Date().timeIntervalSince1970)
             let rows = Engine.load(from: now - 3600, to: now)
             var hr = Metric(), hrv = Metric(), resp = Metric(), skin = Metric(), motion = Metric(), stress = Metric()
-            for s in Stress.minutes(rows[...], nights: Engine.shared.nights) {
+            for s in Stress.minutes(rows[...], nights: nights) {
                 if let v = s.value { stress.points.append(Point(date: s.date, value: v)) }
             }
             var byMinute: [Int: [(RecordHeader, R18)]] = [:]
@@ -85,26 +165,84 @@ final class LiveStats: ObservableObject {
                 if let p = prev, c > p, c - p < 400 { steps += c - p }
                 prev = c
             }
-            // Without band history (token lock), fall back to the live heart-rate stream for HR and HRV.
-            if hr.points.isEmpty {
-                let live = Store.shared.liveHR(from: now - 3600, to: now)
-                var mins: [Int: [Int]] = [:]
-                for s in live { mins[s.unix / 60, default: []].append(s.hr) }
-                for m in mins.keys.sorted() {
-                    let v = mins[m]!
-                    hr.points.append(Point(date: Date(timeIntervalSince1970: TimeInterval(m * 60)),
-                                           value: Double(v.reduce(0, +)) / Double(v.count)))
-                }
+            // Without band history (token lock), fall back to the live heart-rate stream saved on the phone for
+            // HR, HRV and breathing (the live stream carries beat-to-beat intervals too).
+            if hr.points.isEmpty || hrv.points.isEmpty || resp.points.isEmpty {
+                Self.liveFallback(from: now - 3600, to: now, hr: &hr, hrv: &hrv, resp: &resp)
+            }
+            // Last night's blood oxygen: only recomputed when a new night shows up (it's a whole night of data).
+            var spo2: [Point]? = nil
+            let lastNight = nights.last { $0.isNap != true }
+            if let n = lastNight, n.onset != knownSpO2Onset {
+                spo2 = Self.spo2Readings(n)
             }
             let newest = rows.last.map { Date(timeIntervalSince1970: TimeInterval($0.0.unix)) }
             let state = rows.last.map { $0.1.bandState.capitalized }
             DispatchQueue.main.async {
-                self.hr = hr; self.hrv = hrv; self.resp = resp; self.skin = skin; self.motion = motion
-                self.stress = stress
-                self.stepsLastHour = rows.isEmpty ? nil : steps
-                self.newest = newest; self.state = state
+                // Keep the last known values of anything that came back empty, rather than blanking the panel.
+                if !hr.points.isEmpty { self.hr = hr }
+                if !hrv.points.isEmpty { self.hrv = hrv }
+                if !resp.points.isEmpty { self.resp = resp }
+                if !skin.points.isEmpty { self.skin = skin }
+                if !motion.points.isEmpty { self.motion = motion }
+                if !stress.points.isEmpty { self.stress = stress }
+                if !rows.isEmpty { self.stepsLastHour = steps }
+                if let newest { self.newest = newest }
+                if let state { self.state = state }
+                if let spo2, let n = lastNight { self.spo2 = spo2; self.spo2Onset = n.onset }
                 self.daytime = Baselines.daytime
+                self.computed = Date()
+                self.refreshing = false
+                self.fromCache = false
+                let snap = self.snapshot
+                DispatchQueue.global(qos: .utility).async {
+                    if let data = try? JSONEncoder().encode(snap) {
+                        UserDefaults.standard.set(data, forKey: Self.snapshotKey)
+                    }
+                }
             }
+        }
+    }
+
+    /// HR / HRV / breathing from the phone's saved live heart-rate stream (`live_hr`), for whichever are empty.
+    private static func liveFallback(from: Int, to: Int, hr: inout Metric, hrv: inout Metric, resp: inout Metric) {
+        let live = Store.shared.liveHR(from: from, to: to)
+        guard !live.isEmpty else { return }
+        var hrByMin: [Int: [Int]] = [:], rrByMin: [Int: [Int]] = [:]
+        for s in live {
+            hrByMin[s.unix / 60, default: []].append(s.hr)
+            if !s.rr.isEmpty { rrByMin[s.unix / 60, default: []].append(contentsOf: s.rr) }
+        }
+        if hr.points.isEmpty {
+            for m in hrByMin.keys.sorted() {
+                let v = hrByMin[m]!
+                hr.points.append(Point(date: Date(timeIntervalSince1970: TimeInterval(m * 60)),
+                                       value: Double(v.reduce(0, +)) / Double(v.count)))
+            }
+        }
+        if hrv.points.isEmpty {
+            for m in rrByMin.keys.sorted() {
+                let rr = (m - 4...m).flatMap { rrByMin[$0] ?? [] }
+                if let v = Whoop5Experimental.rmssdMs(rr) {
+                    hrv.points.append(Point(date: Date(timeIntervalSince1970: TimeInterval(m * 60)), value: v))
+                }
+            }
+        }
+        if resp.points.isEmpty, let first = live.first(where: { !$0.rr.isEmpty }) {
+            for w in Whoop5Experimental.respiratoryRate(live.flatMap { $0.rr }) {
+                if let b = w.breathsPerMin, (w.peakFraction ?? 0) > 0.1 {
+                    resp.points.append(Point(date: Date(timeIntervalSince1970: TimeInterval(first.unix) + w.endS),
+                                             value: b))
+                }
+            }
+        }
+    }
+
+    /// One SpO₂ value per band measurement window during a night.
+    private static func spo2Readings(_ n: Night) -> [Point] {
+        let rows = Engine.load(from: n.onset, to: n.wake)
+        return Whoop5Experimental.spo2Windows(rows).compactMap { w in
+            w.spo2Percent.map { Point(date: Date(timeIntervalSince1970: TimeInterval(w.startUnix)), value: $0) }
         }
     }
 }
@@ -112,13 +250,25 @@ final class LiveStats: ObservableObject {
 struct LiveView: View {
     @EnvironmentObject var link: BandLink
     @EnvironmentObject var engine: Engine
-    @StateObject private var stats = LiveStats()
+    @ObservedObject private var stats = LiveStats.shared
     @State private var tab = Tab.heart
 
     enum Tab: String, CaseIterable, Identifiable {
         case heart = "Heart", strain = "Strain", stress = "Stress", hrv = "HRV", breath = "Breathing",
-             skin = "Skin temp", move = "Movement"
+             spo2 = "Blood oxygen", skin = "Skin temp", move = "Movement"
         var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .heart: return "heart.fill"
+            case .strain: return "bolt.heart.fill"
+            case .stress: return "brain.head.profile"
+            case .hrv: return "waveform.path.ecg"
+            case .breath: return "lungs.fill"
+            case .spo2: return "drop.fill"
+            case .skin: return "thermometer.medium"
+            case .move: return "figure.walk"
+            }
+        }
     }
 
     struct Sample: Identifiable { let id = UUID(); let t: Date; let hr: Int }
@@ -141,81 +291,17 @@ struct LiveView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(Tab.allCases) { t in
-                                Text(t.rawValue)
-                                    .font(.subheadline.weight(.semibold))
-                                    .padding(.horizontal, 14).padding(.vertical, 8)
-                                    .background(tab == t ? Theme.accent : Theme.card, in: Capsule())
-                                    .foregroundStyle(tab == t ? .white : .primary)
-                                    .onTapGesture { withAnimation(.snappy) { tab = t } }
-                            }
-                        }
-                    }
-
-                    switch tab {
-                    case .heart: heart
-                    case .strain: LiveStrainPanel()
-                    case .stress:
-                        MetricPanel(title: "Stress", unit: Stress.label(stats.stress.latest), metric: stats.stress,
-                                    decimals: 0, color: Stress.color(stats.stress.latest),
-                                    note: Stress.baselineLine(engine.nights) + "\n\n" + Stress.explanation,
-                                    valueColor: Stress.color(stats.stress.latest),
-                                    averageColor: Stress.color(stats.stress.average),
-                                    legend: stressLegend,
-                                    usual: LiveColors.usual(.stress, stats.daytime))
-                        NavigationLink { BreatheView(keepLiveOnExit: true) } label: {
-                            Label("Breathe", systemImage: "wind")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(Theme.accent, in: RoundedRectangle(cornerRadius: 12))
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(.plain)
-                    case .hrv:
-                        MetricPanel(title: "Heart rate variability", unit: "ms", metric: stats.hrv, decimals: 0,
-                                    color: verdict(hrvNow, .hrv).color,
-                                    note: "Rolling 5-minute RMSSD from beat-to-beat intervals. Highest when you're calm and still. "
-                                        + LiveColors.footnote,
-                                    nowOverride: link.liveRMSSD,
-                                    valueColor: verdict(hrvNow, .hrv).color,
-                                    averageColor: verdict(stats.hrv.average, .hrv).color,
-                                    legend: verdict(hrvNow, .hrv).words,
-                                    usual: LiveColors.usual(.hrv, stats.daytime))
-                    case .breath:
-                        MetricPanel(title: "Respiratory rate", unit: "/min", metric: stats.resp, decimals: 1,
-                                    color: verdict(stats.resp.latest, .breathing).color,
-                                    note: "Breaths per minute, read from the rhythm in your heartbeat. Most reliable while still. "
-                                        + LiveColors.footnote,
-                                    valueColor: verdict(stats.resp.latest, .breathing).color,
-                                    averageColor: verdict(stats.resp.average, .breathing).color,
-                                    legend: verdict(stats.resp.latest, .breathing).words,
-                                    usual: LiveColors.usual(.breathing, stats.daytime))
-                    case .skin:
-                        MetricPanel(title: "Skin temperature", unit: "°C", metric: stats.skin, decimals: 2,
-                                    color: verdict(stats.skin.latest, .skin).color,
-                                    note: "Wrist skin temperature, updated about every minute while this screen is open. "
-                                        + "Within 0.5 °C of your usual daytime temperature counts as normal; it also "
-                                        + "changes with the room. " + LiveColors.footnote,
-                                    valueColor: verdict(stats.skin.latest, .skin).color,
-                                    averageColor: verdict(stats.skin.average, .skin).color,
-                                    legend: verdict(stats.skin.latest, .skin).words,
-                                    usual: LiveColors.usual(.skin, stats.daytime))
-                    case .move:
-                        MetricPanel(title: "Movement", unit: "g", metric: stats.motion, decimals: 3, color: Theme.accent,
-                                    note: movementNote,
-                                    valueColor: verdict(stats.motion.latest, .movement).color,
-                                    averageColor: verdict(stats.motion.average, .movement).color,
-                                    legend: verdict(stats.motion.latest, .movement).words,
-                                    usual: LiveColors.usual(.movement, stats.daytime))
-                    }
+                    LiveTabBar(tab: $tab)
+                    tabContent
                 }
                 .padding()
             }
+            .background(LiveBackdrop(tint: tab == .heart ? zone.1 : Theme.accent))
             .navigationTitle("Live")
-            .onAppear { link.setLive(true); link.syncNow(); stats.start(); DayTracker.shared.refresh() }
+            .onAppear {
+                link.setLive(true); link.syncNow(); stats.start(); DayTracker.shared.refresh()
+                seedSamples()
+            }
             .onDisappear { link.setLive(false); stats.stop() }
             .onReceive(link.$liveHR.compactMap { $0 }) { hr in
                 samples.append(Sample(t: Date(), hr: hr))
@@ -224,34 +310,179 @@ struct LiveView: View {
         }
     }
 
-    // The original live heart screen, plus the last-hour summary of everything.
+    /// Fill the live heart trace with the last 10 minutes saved on the phone, so it never starts empty.
+    private func seedSamples() {
+        guard samples.isEmpty else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let now = Int(Date().timeIntervalSince1970)
+            let saved = Store.shared.liveHR(from: now - 600, to: now).map {
+                Sample(t: Date(timeIntervalSince1970: TimeInterval($0.unix)), hr: $0.hr)
+            }
+            DispatchQueue.main.async {
+                guard !saved.isEmpty else { return }
+                let cut = saved.last!.t
+                samples = saved + samples.filter { $0.t > cut }
+            }
+        }
+    }
+
+    @ViewBuilder private var tabContent: some View {
+        switch tab {
+        case .heart: heart
+        case .strain: strainTab
+        case .stress: stressTab
+        case .hrv: hrvPanel
+        case .breath: breathPanel
+        case .spo2: LiveSpO2Panel(stats: stats, nights: engine.nights)
+        case .skin: skinPanel
+        case .move: movePanel
+        }
+    }
+
+    // MARK: tabs
+
+    private var strainTab: some View {
+        VStack(spacing: 12) {
+            LiveInfoStrip(metrics: [.strain, .calories, .steps, .heartZones])
+            LiveStrainPanel()
+            LiveAbout(.strain)
+        }
+    }
+
+    private var stressTab: some View {
+        VStack(spacing: 16) {
+            MetricPanel(title: "Stress", unit: Stress.label(stats.stress.latest), metric: stats.stress,
+                        decimals: 0, color: Stress.color(stats.stress.latest),
+                        note: Stress.baselineLine(engine.nights) + "\n\n" + Stress.explanation,
+                        info: .stress, freshness: stats.freshness(stats.stress),
+                        emptyText: "Stress needs a few minutes of band data while you're still and awake.",
+                        valueColor: Stress.color(stats.stress.latest),
+                        averageColor: Stress.color(stats.stress.average),
+                        legend: stressLegend,
+                        usual: LiveColors.usual(.stress, stats.daytime))
+            NavigationLink { BreatheView(keepLiveOnExit: true) } label: {
+                Label("Breathe", systemImage: "wind")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 12))
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var hrvPanel: some View {
+        let v = verdict(hrvNow, .hrv)
+        return MetricPanel(title: "Heart rate variability", unit: "ms", metric: stats.hrv, decimals: 0,
+                           color: v.color == .primary ? Theme.accent : v.color,
+                           note: "Rolling 5-minute RMSSD from beat-to-beat intervals. Highest when you're calm and still. "
+                               + LiveColors.footnote,
+                           info: .hrv, freshness: link.liveRMSSD == nil ? stats.freshness(stats.hrv) : .current,
+                           emptyText: "HRV needs a few minutes of beat-to-beat data from the band.",
+                           nowOverride: link.liveRMSSD,
+                           valueColor: v.color,
+                           averageColor: verdict(stats.hrv.average, .hrv).color,
+                           legend: v.words,
+                           usual: LiveColors.usual(.hrv, stats.daytime))
+    }
+
+    private var breathPanel: some View {
+        let v = verdict(stats.resp.latest, .breathing)
+        return MetricPanel(title: "Respiratory rate", unit: "/min", metric: stats.resp, decimals: 1,
+                           color: v.color == .primary ? Theme.accent : v.color,
+                           note: "Breaths per minute, read from the rhythm in your heartbeat. Each estimate needs about "
+                               + "a minute of beat-to-beat data, so it trails a minute or two behind. Most reliable "
+                               + "while still. " + LiveColors.footnote,
+                           info: .respiratoryRate, freshness: stats.freshness(stats.resp),
+                           emptyText: "Breathing rate needs about a minute of steady beat-to-beat data. Keep the band "
+                               + "on and stay still for a moment.",
+                           valueColor: v.color,
+                           averageColor: verdict(stats.resp.average, .breathing).color,
+                           legend: v.words,
+                           usual: LiveColors.usual(.breathing, stats.daytime))
+    }
+
+    private var skinPanel: some View {
+        let v = verdict(stats.skin.latest, .skin)
+        return MetricPanel(title: "Skin temperature", unit: "°C", metric: stats.skin, decimals: 2,
+                           color: v.color == .primary ? Theme.accent : v.color,
+                           note: "Wrist skin temperature, updated about every minute while this screen is open. "
+                               + "Within 0.5 °C of your usual daytime temperature counts as normal; it also "
+                               + "changes with the room. " + LiveColors.footnote,
+                           info: .skinTemp, freshness: stats.freshness(stats.skin),
+                           emptyText: "Skin temperature arrives with the next band sync (about once a minute).",
+                           valueColor: v.color,
+                           averageColor: verdict(stats.skin.average, .skin).color,
+                           legend: v.words,
+                           usual: LiveColors.usual(.skin, stats.daytime))
+    }
+
+    private var movePanel: some View {
+        let v = verdict(stats.motion.latest, .movement)
+        return MetricPanel(title: "Movement", unit: "g", metric: stats.motion, decimals: 3, color: Theme.accent,
+                           note: movementNote,
+                           info: .steps, freshness: stats.freshness(stats.motion),
+                           emptyText: "Movement arrives with the next band sync (about once a minute).",
+                           valueColor: v.color,
+                           averageColor: verdict(stats.motion.average, .movement).color,
+                           legend: v.words,
+                           usual: LiveColors.usual(.movement, stats.daytime))
+    }
+
+    // MARK: heart
+
+    /// Live heart rate up top, then the live trace, then the last-hour summary of everything.
     private var heart: some View {
         VStack(spacing: 18) {
-            VStack(spacing: 4) {
-                Text(link.liveHR.map(String.init) ?? "--")
-                    .font(.system(size: 96, weight: .bold, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(link.liveHR == nil ? Color.primary : zone.1)
-                    .contentTransition(.numericText())
-                    .animation(.snappy, value: link.liveHR)
-                Text("bpm · zone \(zone.0)").font(.headline).foregroundStyle(zone.1)
-                zoneLegend
-                heartVerdict
-            }
-            .padding(.top, 6)
-
+            LivePanelHeader(title: "Heart rate", info: .heartRate, live: link.liveHR != nil)
+            heroCard
+            LiveVsUsualChips(items: chipItems)
             HStack {
-                stat("HRV (rolling)", link.liveRMSSD.map { String(format: "%.0f ms", $0) } ?? "–",
-                     color: verdict(link.liveRMSSD, .hrv).color)
+                StatTile(icon: "waveform.path.ecg", label: "HRV (rolling)", value: hrvNow, unit: "ms",
+                         usual: LiveColors.usual(.hrv, stats.daytime), higherIsBetter: true, info: .hrv)
                 stat("Beat-to-beat", link.liveRR.isEmpty ? "–" : link.liveRR.map(String.init).joined(separator: ", ") + " ms")
             }
-
-            heartChart
-                .frame(height: 170)
-                .padding()
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-
+            heartChartCard
             lastHour
+            LiveAbout(.heartRate)
         }
+    }
+
+    private var heroCard: some View {
+        let live = link.liveHR
+        let shown: Int? = live ?? stats.hr.latest.map { Int($0.rounded()) }
+        let reserve = shown.map { HeartZones.reservePercent(Double($0), nights: engine.nights) / 100 } ?? 0
+        let caption: String = live != nil ? "bpm · zone \(zone.0)" : (shown == nil ? "waiting for the band" : "bpm · last reading")
+        return VStack(spacing: 12) {
+            LiveHeartHero(bpm: live, shown: shown, color: live == nil ? Color.gray : zone.1,
+                          reserve: reserve, caption: caption)
+            if live == nil, let last = stats.hr.points.last?.date {
+                LiveUpdatingLabel(text: "Last reading " + last.formatted(date: .omitted, time: .shortened)
+                                  + " · waiting for live heart rate")
+            }
+            zoneLegend
+            heartVerdict
+        }
+        .padding(.vertical, 18)
+        .frame(maxWidth: .infinity)
+        .background(LiveGlowCard(tint: live == nil ? Theme.accent : zone.1))
+    }
+
+    private var chipItems: [LiveChipItem] {
+        [
+            chip("Heart", link.liveHR.map(Double.init) ?? stats.hr.latest, .heartRate, "%.0f"),
+            chip("HRV", hrvNow, .hrv, "%.0f ms"),
+            chip("Breathing", stats.resp.latest, .breathing, "%.1f"),
+            chip("Skin", stats.skin.latest, .skin, "%.1f°"),
+            chip("Stress", stats.stress.latest, .stress, "%.0f"),
+        ]
+    }
+
+    private func chip(_ name: String, _ v: Double?, _ k: LiveColors.Kind, _ format: String) -> LiveChipItem {
+        let verdict = verdict(v, k)
+        let value: String = v.map { String(format: format, $0) } ?? "–"
+        return LiveChipItem(name: name, value: value, color: verdict.color, words: verdict.words)
     }
 
     private var stressLegend: String? {
@@ -268,7 +499,7 @@ struct LiveView: View {
 
     /// Live heart rate vs your usual daytime heart rate, in words (the number itself is colored by zone).
     private var heartVerdict: some View {
-        let v = verdict(link.liveHR.map(Double.init), .heartRate)
+        let v = verdict(link.liveHR.map(Double.init) ?? stats.hr.latest, .heartRate)
         return HStack(spacing: 6) {
             Circle().fill(v.color).frame(width: 8, height: 8)
             Text(v.words).font(.subheadline).foregroundStyle(.secondary)
@@ -281,6 +512,25 @@ struct LiveView: View {
         return time + " · \(s.hr) bpm"
     }
 
+    /// Live trace when there is one, otherwise the last hour per minute (so the card is never empty).
+    private var heartChartCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(samples.isEmpty ? "HEART RATE · LAST 60 MIN" : "HEART RATE · LIVE")
+                .font(.caption.weight(.bold)).tracking(1).foregroundStyle(.secondary)
+            if samples.isEmpty && !stats.hr.points.isEmpty {
+                LiveMetricChart(title: "Heart rate", unit: "bpm", points: stats.hr.points, decimals: 0,
+                            color: Theme.red, average: nil, usual: nil)
+                    .frame(height: 170)
+            } else if samples.isEmpty {
+                LiveEmptyChart(text: "The live trace starts as soon as the band streams heart rate.")
+                    .frame(height: 170)
+            } else {
+                heartChart.frame(height: 170)
+            }
+        }
+        .cardStyle()
+    }
+
     /// Live heart rate; drag a finger across it to read the exact value and time.
     private var heartChart: some View {
         let picked = ChartScrub.nearest(samples, to: heartSelection) { $0.t }
@@ -291,6 +541,7 @@ struct LiveView: View {
                 LineMark(x: .value("Time", s.t), y: .value("HR", s.hr))
                     .interpolationMethod(.monotone)
                     .foregroundStyle(lineColor)
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round))
             }
             if let p = picked {
                 ScrubMarker(x: p.t, y: p.hr, text: bubble, color: lineColor)
@@ -306,7 +557,11 @@ struct LiveView: View {
         let stressV = verdict(stats.stress.average, .stress)
         let stressNote = stats.stress.average.map { Stress.label($0).lowercased() + " · " + stressV.words }
         return VStack(alignment: .leading, spacing: 10) {
-            Text("LAST HOUR").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.secondary)
+            HStack {
+                Text("LAST HOUR").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.secondary)
+                Spacer()
+                if stats.refreshing && stats.fromCache { LiveUpdatingLabel(text: "Updating…") }
+            }
             hourRow("Heart rate", stats.hr, "bpm", 0, color: hrV.color, note: hrV.words)
             hourRow("HRV", stats.hrv, "ms", 0, color: hrvV.color, note: hrvV.words)
             hourRow("Breathing", stats.resp, "/min", 1, color: respV.color, note: respV.words)
@@ -323,8 +578,7 @@ struct LiveView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding()
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .cardStyle()
     }
 
     /// Zone key under the big number, so the color is never the only signal.
@@ -338,6 +592,7 @@ struct LiveView: View {
                 }
             }
             Text("zones · % of heart-rate reserve").font(.caption2).foregroundStyle(.secondary)
+            MetricInfoButton(.heartZones).font(.caption)
         }
     }
 
@@ -356,116 +611,17 @@ struct LiveView: View {
         }
     }
 
-    private func stat(_ name: String, _ value: String, color: Color = .primary) -> some View {
+    private func stat(_ name: String, _ value: String, color: Color = .primary, info: MetricInfo? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(name.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Text(name.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                if let info { MetricInfoButton(info).font(.caption2) }
+            }
             Text(value).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
                 .foregroundStyle(color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-/// One metric: current value, 1-hour average, range and a 60-minute chart you can scrub with a finger.
-struct MetricPanel: View {
-    let title: String
-    let unit: String
-    let metric: LiveStats.Metric
-    let decimals: Int
-    let color: Color
-    let note: String
-    var nowOverride: Double? = nil
-    var valueColor: Color? = nil
-    var averageColor: Color? = nil
-    /// Words that go with the color of the "now" value (e.g. "above your usual (62 ms)").
-    var legend: String? = nil
-    /// Your usual daytime value, drawn as a dotted line on the chart.
-    var usual: Double? = nil
-
-    @State private var selection: Date?
-
-    private func f(_ v: Double?) -> String { v.map { String(format: "%.\(decimals)f", $0) } ?? "–" }
-
-    var body: some View {
-        VStack(spacing: 16) {
-            VStack(spacing: 2) {
-                Text(f(nowOverride ?? metric.latest))
-                    .font(.system(size: 72, weight: .bold, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(valueColor ?? .primary)
-                Text(unit + " · now").font(.headline).foregroundStyle(.secondary)
-                if let legend {
-                    HStack(spacing: 6) {
-                        Circle().fill(valueColor ?? color).frame(width: 8, height: 8)
-                        Text(legend).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 2)
-                }
-            }
-            HStack {
-                box("1-hour average", f(metric.average), color: metric.average == nil ? nil : averageColor)
-                box("Lowest", f(metric.low))
-                box("Highest", f(metric.high))
-            }
-            VStack(alignment: .leading) {
-                Text(title.uppercased() + " · LAST 60 MIN").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.secondary)
-                if metric.points.isEmpty {
-                    Text("Waiting for band data…").font(.footnote).foregroundStyle(.secondary).frame(height: 180)
-                } else {
-                    chart.frame(height: 180)
-                    Text(usual == nil ? "Dashed: 1-hour average · drag to read values"
-                                      : "Dashed: 1-hour average · green dotted: your usual · drag to read values")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-            }
-            .padding()
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-            Text(note).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-    }
-
-    private var chart: some View {
-        let picked = ChartScrub.nearest(metric.points, to: selection) { $0.date }
-        let bubble: String = picked.map { bubbleText($0) } ?? ""
-        return Chart {
-            ForEach(metric.points) { p in
-                LineMark(x: .value("Time", p.date), y: .value(title, p.value))
-                    .interpolationMethod(.monotone)
-                    .foregroundStyle(color)
-            }
-            if let avg = metric.average {
-                RuleMark(y: .value("Average", avg))
-                    .foregroundStyle(.secondary)
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-            }
-            if let u = usual {
-                RuleMark(y: .value("Usual", u))
-                    .foregroundStyle(Theme.green.opacity(0.7))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [1, 3]))
-            }
-            if let p = picked {
-                ScrubMarker(x: p.date, y: p.value, text: bubble, color: color)
-            }
-        }
-        .chartYScale(domain: .automatic(includesZero: false))
-        .chartScrub($selection)
-    }
-
-    private func bubbleText(_ p: LiveStats.Point) -> String {
-        let time: String = ChartScrub.time(p.date)
-        let value: String = f(p.value)
-        return time + " · " + value + " " + unit
-    }
-
-    private func box(_ name: String, _ value: String, color: Color? = nil) -> some View {
-        VStack(spacing: 4) {
-            Text(value).font(.title3.weight(.bold)).monospacedDigit().foregroundStyle(color ?? .primary)
-            Text(name).font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+        .cardStyle(padding: 12)
     }
 }
 

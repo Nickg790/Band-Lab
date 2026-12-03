@@ -19,6 +19,11 @@ struct BandFeaturesView: View {
                 NavigationLink { BreatheView() } label: {
                     Label("Breathing coach", systemImage: "wind")
                 }
+                HStack {
+                    Text("What slow breathing does to HRV").font(.subheadline).foregroundStyle(.secondary)
+                    Spacer()
+                    MetricInfoButton(.hrv)
+                }
             } footer: {
                 Text("Paced breathing (5.5–7 breaths a minute) with buzz cues on the band and your live heart rate and HRV.")
             }
@@ -26,7 +31,10 @@ struct BandFeaturesView: View {
             Section("Timer") { TimerCard() }
 
             Section {
-                Toggle("High stress", isOn: $stressOn)
+                HStack {
+                    Toggle("High stress", isOn: $stressOn)
+                    MetricInfoButton(.stress)
+                }
                 if stressOn {
                     Stepper("After \(stressMinutes) min of high stress", value: $stressMinutes, in: 5...30, step: 5)
                     if !alerts.stressNote.isEmpty {
@@ -43,7 +51,10 @@ struct BandFeaturesView: View {
             }
 
             Section {
-                Toggle("Workout zone guard", isOn: $zoneOn)
+                HStack {
+                    Toggle("Workout zone guard", isOn: $zoneOn)
+                    MetricInfoButton(.heartZones)
+                }
                 if zoneOn {
                     Picker("Target zone", selection: $zoneTarget) {
                         ForEach(1...5, id: \.self) { z in
@@ -78,6 +89,7 @@ struct BandFeaturesView: View {
                 Text("Band buzzes need the band connected and Band Lab running in the background. Notifications appear even when the band is out of range.")
             }
         }
+        .screenBackground()
         .navigationTitle("Breathing, alerts & timer")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: stressOn) { _, _ in alerts.settingsChanged() }
