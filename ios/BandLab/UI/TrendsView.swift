@@ -40,7 +40,7 @@ struct TrendsView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
+                VStack(spacing: 12) {
                     // Weekly report: last 7 days vs the 7 before (Reports/WeeklyReport*.swift)
                     NavigationLink { WeeklyReportScreen() } label: {
                         WeeklyReportCard(report: WeeklyReport(nights: engine.nights, checkIns: []))
@@ -50,26 +50,33 @@ struct TrendsView: View {
                         Text("30 days").tag(30); Text("90 days").tag(90); Text("1 year").tag(365); Text("All").tag(3650)
                     }
                     .pickerStyle(.segmented)
+                    SectionHeader("Recovery calendar", info: .recovery)
                     RecoveryCalendar(recoveryByDay: recoveryByDay)
+                    SectionHeader("Fitness", info: .fitnessAge)
                     NavigationLink { FitnessAgeView() } label: {
-                        FitnessAgeRow().padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                        FitnessAgeRow().cardStyle()
                     }
                     .buttonStyle(.plain)
+                    SectionHeader("Recovery", info: .recovery, trailing: "drag a chart to read a day")
                     chart("Recovery", "%", points(\.recovery, \.recovery), color: Theme.recovery)
+                    SectionHeader("Heart & lungs", info: .hrv)
                     chart("HRV", "ms", points(\.hrv, \.hrv))
                     chart("Resting heart rate", "bpm", points(\.rhr, \.rhr))
                     chart("Breathing rate (asleep)", "/min", points(\.respRate, \.respRate))
                     chart("Skin temperature (asleep)", "°C", points(\.skinTempC, \.skinTemp))
                     chart("Blood oxygen (asleep)", "%", points(\.spo2, \.spo2))
+                    SectionHeader("Sleep & strain", info: .sleepPerformance)
                     chart("Sleep performance", "%", points(\.sleepPerformanceOpt, \.sleepPerformance), color: Theme.sleepPerformance)
                     chart("Day strain", "", points(\.dayStrain, \.strain))
                     chart("Restorative sleep · estimate", "%", points(\.restorativePct, nil))
                     Text("Restorative sleep = deep + REM share of your sleep, estimated from the band's heart rate, HRV and movement (tuned to your long-term WHOOP averages).")
                         .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 4)
                 }
-                .padding()
+                .padding(.horizontal)
+                .padding(.bottom, 24)
             }
+            .screenBackground()
             .navigationTitle("Trends")
         }
         // Keeps the repeating Sunday "weekly report" reminder scheduled (or removed) to match its setting.
@@ -94,6 +101,7 @@ private struct TrendChartCard: View {
         switch unit {
         case "": return String(format: "%.1f", v)          // strain keeps its decimal
         case "%": return String(format: "%.0f%%", v)
+        case "°C", "/min": return String(format: "%.1f %@", v, unit)   // small changes matter here
         default: return String(format: "%.0f %@", v, unit)
         }
     }
@@ -109,40 +117,79 @@ private struct TrendChartCard: View {
         return p.source == "Band" ? Theme.accent : Color.gray
     }
 
+    /// Average over the shown range, for the small "avg" line next to the latest value.
+    private var average: Double? {
+        pts.isEmpty ? nil : pts.reduce(0) { $0 + $1.value } / Double(pts.count)
+    }
+
+    private var lineColor: Color {
+        if let color, let last = pts.last { return color(last.value) }
+        return Theme.accent
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title).font(.headline)
-                Spacer()
-                if let last = pts.last { Text(String(format: "%.0f %@", last.value, unit)).foregroundStyle(.secondary) }
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            header
             if pts.isEmpty {
-                Text("No data in this range").font(.footnote).foregroundStyle(.secondary).frame(height: 120)
+                Text("No data in this range").font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 150)
             } else {
-                let picked = ChartScrub.nearest(pts, to: scrubX) { $0.date }
-                Chart {
-                    ForEach(pts) { p in
-                        LineMark(x: .value("Date", p.date), y: .value(title, p.value))
-                            .interpolationMethod(.monotone)
-                            .foregroundStyle(by: .value("Source", p.source))
-                        if let color {
-                            PointMark(x: .value("Date", p.date), y: .value(title, p.value))
-                                .symbolSize(smallDots ? 12 : 30)
-                                .foregroundStyle(color(p.value))
-                        }
-                    }
-                    if let p = picked {
-                        ScrubMarker(x: p.date, y: p.value, text: label(p), color: dotColor(p))
-                    }
-                }
-                .chartForegroundStyleScale(["WHOOP history": Color.gray, "Band": Theme.accent])
-                .chartYScale(domain: .automatic(includesZero: false))
-                .chartScrub($scrubX)
-                .frame(height: 150)
+                chartView
             }
         }
-        .padding()
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .cardStyle()
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title.uppercased()).font(.caption.weight(.heavy)).tracking(1).foregroundStyle(Theme.secondaryText)
+                Text(average.map { "range avg " + format($0) } ?? " ")
+                    .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+            }
+            Spacer()
+            Text(pts.last.map { format($0.value) } ?? "–")
+                .font(Theme.number(24, .heavy)).monospacedDigit()
+                .foregroundStyle(color == nil ? Color.primary : lineColor)
+                .contentTransition(.numericText())
+        }
+    }
+
+    private var chartView: some View {
+        let picked = ChartScrub.nearest(pts, to: scrubX) { $0.date }
+        return Chart {
+            ForEach(pts) { p in
+                LineMark(x: .value("Date", p.date), y: .value(title, p.value))
+                    .interpolationMethod(.monotone)
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .foregroundStyle(by: .value("Source", p.source))
+                if let color {
+                    PointMark(x: .value("Date", p.date), y: .value(title, p.value))
+                        .symbolSize(smallDots ? 12 : 30)
+                        .foregroundStyle(color(p.value))
+                }
+            }
+            if let p = picked {
+                ScrubMarker(x: p.date, y: p.value, text: label(p), color: dotColor(p))
+            }
+        }
+        .chartForegroundStyleScale(["WHOOP history": Color.gray, "Band": Theme.accent])
+        .chartYScale(domain: .automatic(includesZero: false))
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                AxisGridLine().foregroundStyle(Theme.track)
+                AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { _ in
+                AxisGridLine().foregroundStyle(Theme.track)
+                AxisValueLabel()
+            }
+        }
+        .chartLegend(position: .bottom, alignment: .leading)
+        .chartScrub($scrubX)
+        .frame(height: 160)
     }
 }
 
@@ -165,11 +212,12 @@ struct RecoveryCalendar: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                Button { shift(-1) } label: { Image(systemName: "chevron.left") }
+                Button { shift(-1) } label: { Image(systemName: "chevron.left").font(.footnote.weight(.bold)) }
                 Spacer()
-                Text(Self.title.string(from: month).uppercased()).font(.headline)
+                Text(Self.title.string(from: month).uppercased())
+                    .font(.subheadline.weight(.heavy)).tracking(1.2)
                 Spacer()
-                Button { shift(1) } label: { Image(systemName: "chevron.right") }
+                Button { shift(1) } label: { Image(systemName: "chevron.right").font(.footnote.weight(.bold)) }
             }
             let symbols = cal.veryShortWeekdaySymbols
             let ordered = Array(symbols[(cal.firstWeekday - 1)...] + symbols[..<(cal.firstWeekday - 1)])
@@ -179,14 +227,7 @@ struct RecoveryCalendar: View {
                 }
                 ForEach(Array(days.enumerated()), id: \.offset) { _, day in
                     if let day {
-                        let r = recoveryByDay[Self.key.string(from: day)]
-                        VStack(spacing: 2) {
-                            Text("\(cal.component(.day, from: day))")
-                                .font(.body.weight(.bold)).monospacedDigit()
-                                .foregroundStyle(r == nil ? Color.secondary : Theme.recovery(r))
-                            Text(r.map { String(format: "%.0f", $0) } ?? " ")
-                                .font(.system(size: 9)).foregroundStyle(.secondary).monospacedDigit()
-                        }
+                        dayCell(day)
                     } else {
                         Color.clear.frame(height: 30)
                     }
@@ -197,8 +238,22 @@ struct RecoveryCalendar: View {
             }
             .font(.caption)
         }
-        .padding()
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .cardStyle()
+    }
+
+    /// Day number on a faint recovery-coloured disc, with the score underneath.
+    private func dayCell(_ day: Date) -> some View {
+        let r = recoveryByDay[Self.key.string(from: day)]
+        let c: Color = r == nil ? Color.secondary : Theme.recovery(r)
+        return VStack(spacing: 2) {
+            Text("\(cal.component(.day, from: day))")
+                .font(Theme.number(15, .heavy)).monospacedDigit()
+                .foregroundStyle(c)
+                .frame(width: 30, height: 30)
+                .background(c.opacity(r == nil ? 0 : 0.16), in: Circle())
+            Text(r.map { String(format: "%.0f", $0) } ?? " ")
+                .font(.system(size: 9, weight: .semibold, design: .rounded)).foregroundStyle(.secondary).monospacedDigit()
+        }
     }
 
     private func legend(_ c: Color, _ t: String) -> some View {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct BandLabApp: App {
@@ -16,6 +17,7 @@ struct BandLabApp: App {
         CloudBackup.shared.start()
         BatteryWatch.shared.start()
         WeeklyReportNotifier.refresh()
+        Theme.applyBarAppearance()
     }
 
     var body: some Scene {
@@ -43,6 +45,7 @@ struct ContentView: View {
             JournalView().tabItem { Label("Check-in", systemImage: "checklist") }
             SettingsView().tabItem { Label("More", systemImage: "gearshape") }
         }
+        .background(Theme.bg.ignoresSafeArea())
         .fullScreenCover(isPresented: Binding(get: { wake.ringing && AlarmConfig.current.antiSnooze }, set: { _ in })) {
             WakeUpView()
         }
@@ -50,11 +53,20 @@ struct ContentView: View {
 }
 
 enum Theme {
+    // Brand / metric colours
     static let accent = Color(red: 0.24, green: 0.53, blue: 0.90)
     static let sleep = Color(red: 0.45, green: 0.56, blue: 0.95)
     static let strain = Color(red: 0.23, green: 0.62, blue: 0.95)
-    static let card = Color(white: 0.11)
+
+    // Surfaces: pure black screen, slightly lifted cards with a hairline edge for depth.
+    static let bg = Color.black
+    static let card = Color(red: 0.075, green: 0.082, blue: 0.094)
+    static let cardHigh = Color(red: 0.115, green: 0.125, blue: 0.14)      // nested tiles / pressed state
+    static let cardEdge = Color.white.opacity(0.07)                          // card hairline stroke
     static let line = Color(white: 0.2)
+    static let track = Color.white.opacity(0.08)                             // empty part of rings and bars
+    static let secondaryText = Color(white: 0.62)
+    static let cornerRadius: CGFloat = 18
 
     // Traffic-light colours (tuned to read well on the dark background)
     static let green = Color(red: 0.16, green: 0.78, blue: 0.35)
@@ -78,5 +90,36 @@ enum Theme {
         guard let v = value, let b = usual, let good = higherIsBetter, b != 0 else { return .primary }
         let change = (v - b) / abs(b) * (good ? 1 : -1)
         return change >= -0.03 ? green : change > -0.10 ? yellow : red
+    }
+
+    /// Big rounded numbers used for scores and stat values.
+    static func number(_ size: CGFloat, _ weight: Font.Weight = .bold) -> Font {
+        .system(size: size, weight: weight, design: .rounded)
+    }
+
+    /// Black, opaque tab and navigation bars with rounded bold titles (called once at app start).
+    static func applyBarAppearance() {
+        let tab = UITabBarAppearance()
+        tab.configureWithOpaqueBackground()
+        tab.backgroundColor = .black
+        tab.shadowColor = UIColor(white: 1, alpha: 0.08)
+        UITabBar.appearance().standardAppearance = tab
+        UITabBar.appearance().scrollEdgeAppearance = tab
+
+        let nav = UINavigationBarAppearance()
+        nav.configureWithOpaqueBackground()
+        nav.backgroundColor = .black
+        nav.shadowColor = .clear
+        nav.largeTitleTextAttributes = [.font: rounded(32, .heavy), .foregroundColor: UIColor.white]
+        nav.titleTextAttributes = [.font: rounded(17, .bold), .foregroundColor: UIColor.white]
+        UINavigationBar.appearance().standardAppearance = nav
+        UINavigationBar.appearance().scrollEdgeAppearance = nav
+        UINavigationBar.appearance().compactAppearance = nav
+    }
+
+    private static func rounded(_ size: CGFloat, _ weight: UIFont.Weight) -> UIFont {
+        let base = UIFont.systemFont(ofSize: size, weight: weight)
+        guard let d = base.fontDescriptor.withDesign(.rounded) else { return base }
+        return UIFont(descriptor: d, size: size)
     }
 }
