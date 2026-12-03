@@ -35,6 +35,7 @@ struct BreatheView: View {
                 It's a relaxation guide, not a medical measurement.
                 """)
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                LiveAbout(.hrv)
             }
             .padding()
         }
@@ -109,15 +110,27 @@ struct BreatheView: View {
 
     private var liveTiles: some View {
         HStack {
-            tile("Heart rate", link.liveHR.map { "\($0) bpm" } ?? "–", HeartZones.color(hr: link.liveHR.map(Double.init)))
-            tile("HRV (rolling)", link.liveRMSSD.map { String(format: "%.0f ms", $0) } ?? "–", .primary)
+            tile("Heart rate", link.liveHR.map { "\($0) bpm" } ?? "–", HeartZones.color(hr: link.liveHR.map(Double.init)),
+                 info: .heartRate)
+            // Before live beat-to-beat data arrives, show the last HRV from the Live screen instead of a dash.
+            tile("HRV (rolling)", hrvText, .primary, info: .hrv)
         }
+    }
+
+    private var hrvText: String {
+        if let v = link.liveRMSSD { return String(format: "%.0f ms", v) }
+        if let v = LiveStats.shared.hrv.latest { return String(format: "%.0f ms · last", v) }
+        return "–"
     }
 
     private var hrvChart: some View {
         let points = session.samples.filter { $0.hrv != nil }
         return VStack(alignment: .leading, spacing: 8) {
-            Text("HRV DURING THIS SESSION").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.secondary)
+            HStack {
+                Text("HRV DURING THIS SESSION").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.secondary)
+                Spacer()
+                MetricInfoButton(.hrv)
+            }
             if points.isEmpty {
                 Text("Waiting for beat-to-beat data…").font(.footnote).foregroundStyle(.secondary).frame(height: 140)
             } else {
@@ -170,9 +183,12 @@ struct BreatheView: View {
         }
     }
 
-    private func tile(_ name: String, _ value: String, _ color: Color) -> some View {
+    private func tile(_ name: String, _ value: String, _ color: Color, info: MetricInfo? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(name.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Text(name.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                if let info { MetricInfoButton(info).font(.caption2) }
+            }
             Text(value).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
