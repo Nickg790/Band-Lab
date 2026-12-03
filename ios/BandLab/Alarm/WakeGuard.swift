@@ -830,9 +830,10 @@ extension WakeGuard {
                 let alert = AlarmPresentation.Alert(title: "Band Lab alarm", stopButton: stop)
                 let attributes = AlarmAttributes<WakeMetadata>(presentation: AlarmPresentation(alert: alert), tintColor: .blue)
                 let id = UUID()
+                // Saved before scheduling so a backup re-schedule running at the same moment never cancels it.
+                UserDefaults.standard.set(id.uuidString, forKey: "extraPhoneAlarmID")
                 do {
                     _ = try await manager.schedule(id: id, configuration: .alarm(schedule: .fixed(date), attributes: attributes))
-                    UserDefaults.standard.set(id.uuidString, forKey: "extraPhoneAlarmID")
                     let held = ((try? manager.alarms) ?? []).contains { $0.id == id }
                     let f = DateFormatter(); f.dateFormat = "HH:mm"
                     done(held ? "iPhone alarm set for \(f.string(from: date)) ✓" : "⚠️ iOS accepted it but doesn't list it")

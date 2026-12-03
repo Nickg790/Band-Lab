@@ -656,7 +656,7 @@ struct AlarmCheckView: View {
     }
 }
 
-/// A plain one-off alarm, separate from the wake-up alarm: the band (its own slot 2) and/or an iPhone alarm at the
+/// A plain one-off alarm, separate from the wake-up alarm: the band (which holds one alarm at a time, so the soonest goes on first) and/or an iPhone alarm at the
 /// same time. No anti-snooze, no steps. Handy for naps, reminders, and for testing that alarms really fire.
 struct ExtraAlarmSection: View {
     @EnvironmentObject var link: BandLink
@@ -684,7 +684,7 @@ struct ExtraAlarmSection: View {
                 phoneNote = "iPhone alarm cancelled"
             }
         } header: { Text("Extra alarm (not the wake-up alarm)") } footer: {
-            Text("A plain one-time alarm — no steps, no anti-snooze, and it doesn't touch your wake-up alarm. Use it to test that the band and iPhone alarms really go off: set one for 1 minute from now and wait.")
+            Text("A plain one-time alarm — no steps, no anti-snooze. The band holds one alarm at a time, so the app puts whichever comes first on it and puts your wake-up alarm back right after the extra one rings (keep your phone near the band). An extra alarm within a few minutes of the wake-up alarm rings on the iPhone only.")
         }
     }
 
