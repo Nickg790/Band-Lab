@@ -233,12 +233,23 @@ struct PositionCalibrationView: View {
             let end = Int(Date().timeIntervalSince1970)
             pending[p] = (end - 30, end)
             recording = nil
-            link.buzz(effects: [16, 0x80 | 30, 16], loops: 1)
+            link.buzz(effects: [16, 0x9E, 16], loops: 1)   // alert, 300 ms pause, alert
             note = "Got it. Fetching the band's data for that position…"
             link.requestSync()
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { resolvePending() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 60) { resolvePending() }
         }
+    }
+
+    /// Average wrist gravity direction over a window (nil until the band's data for it has synced).
+    private static func averageGravity(from: Int, to: Int) -> [Double]? {
+        var x = 0.0, y = 0.0, z = 0.0, n = 0
+        for (_, r) in Engine.load(from: from, to: to) {
+            let g = r.gravityG
+            guard g.0.isFinite, g.1.isFinite, g.2.isFinite else { continue }
+            x += Double(g.0); y += Double(g.1); z += Double(g.2); n += 1
+        }
+        return n >= 15 ? SleepBody.unit([x, y, z]) : nil
     }
 
     private func resolvePending() {
@@ -247,26 +258,32 @@ struct PositionCalibrationView: View {
         DispatchQueue.global(qos: .userInitiated).async {
             var found: [SleepPosition: [Double]] = [:]
             for (p, w) in items {
-                let rows = Engine.load(from: w.0, to: w.1)
-                let g = rows.map { $0.1.gravityG }.filter { $0.0.isFinite && $0.1.isFinite && $0.2.isFinite }
-                guard g.count >= 15 else { continue }
-                let v = [g.map { Double($0.0) }.reduce(0, +), g.map { Double($0.1) }.reduce(0, +), g.map { Double($0.2) }.reduce(0, +)]
-                found[p] = SleepBody.unit(v)
+                if let v = Self.averageGravity(from: w.0, to: w.1) { found[p] = v }
             }
-            DispatchQueue.main.async {
-                guard !found.isEmpty else {
-                    if pending.values.contains(where: { Int(Date().timeIntervalSince1970) - $0.1 > 120 }) {
-                        note = "The band's data hasn't arrived yet — keep the app open near the band; it will finish on the next sync."
-                    }
-                    return
-                }
-                var v = PositionCalibration.vectors
-                for (p, g) in found { v[p] = g; pending[p] = nil }
-                PositionCalibration.vectors = v
-                saved = v
-                note = PositionCalibration.isCalibrated ? "Saved. Rescoring your nights with positions…" : "Saved. Teach at least one more position."
-                if PositionCalibration.isCalibrated { engine.recompute(days: 30) }
+            DispatchQueue.main.async { apply(found) }
+        }
+    }
+
+    private func apply(_ found: [SleepPosition: [Double]]) {
+        if found.isEmpty {
+            let now = Int(Date().timeIntervalSince1970)
+            if pending.values.contains(where: { now - $0.1 > 120 }) {
+                note = "The band's data hasn't arrived yet — keep the app open near the band; it will finish on the next sync."
             }
+            return
+        }
+        var v = PositionCalibration.vectors
+        for (p, g) in found {
+            v[p] = g
+            pending[p] = nil
+        }
+        PositionCalibration.vectors = v
+        saved = v
+        if PositionCalibration.isCalibrated {
+            note = "Saved. Rescoring your nights with positions…"
+            engine.recompute(days: 30)
+        } else {
+            note = "Saved. Teach at least one more position."
         }
     }
 }
