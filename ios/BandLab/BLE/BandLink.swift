@@ -86,6 +86,8 @@ final class BandLink: NSObject, ObservableObject {
     private var lastLiveSaved = 0
     private var pendingAlarm: (fire: Date, pattern: [UInt8], extra: Bool)?
     private var readbackRetried = false
+    private var lockLogged: Date?
+    private static let hhmmFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
     private var verifying = false                  // the next alarm read-back comes from the watchdog
     private var nextAlarmCheck = Date.distantPast
     /// The alarm the band should be holding right now (survives app restarts), checked by the watchdog.
@@ -261,7 +263,14 @@ final class BandLink: NSObject, ObservableObject {
            current.timeIntervalSinceNow < 10 * 60, current.timeIntervalSinceNow > -45 * 60 {
             let onBand = armedKey.hasPrefix("w\(Int(current.timeIntervalSince1970))-")
             if onBand || current.timeIntervalSinceNow < 62 {
-                note("alarm: \(Self.dayTime.string(from: current)) is imminent or in progress — not touching it")
+                // Log once per morning, not on every sync.
+                if lockLogged != current {
+                    lockLogged = current
+                    let until = Self.hhmmFormat.string(from: current.addingTimeInterval(45 * 60))
+                    note(current > Date()
+                         ? "alarm: \(Self.dayTime.string(from: current)) is on the band and about to ring — leaving it alone"
+                         : "alarm: \(Self.dayTime.string(from: current)) morning in progress — tomorrow's alarm goes on at \(until)")
+                }
                 return
             }
             note("alarm: \(Self.dayTime.string(from: current)) is not on the band — putting it back now")
@@ -367,6 +376,7 @@ final class BandLink: NSObject, ObservableObject {
             if armed && abs(at.timeIntervalSince(expected.fire)) < 5 {
                 if expected.extra { publish { self.extraAlarmNote = "Band armed for \(when) ✓" } }
                 else { publish { self.alarmNote = "Armed on the band for \(when) ✓" } }
+                if fromWatchdog { note("alarm check: band holds \(when) ✓") }
             } else if !readbackRetried && expected.fire.timeIntervalSinceNow > 65 {
                 // The band doesn't hold what it should: put the same alarm back (once per check).
                 let should = Self.dayTime.string(from: expected.fire)
@@ -455,7 +465,32 @@ final class BandLink: NSObject, ObservableObject {
 
     private func note(_ s: String) {
         let line = "\(Self.clock.string(from: Date()))  \(s)"
-        publish { self.log = Array((self.log + [line]).suffix(200)) }
+        publish { self.log = Array((self.log + [line]).suffix(1500)) }
+        Self.appendToLogFile("\(Self.fileStamp.string(from: Date()))  \(s)
+")
+    }
+
+    /// The log is also kept in Documents/bandlab-log.txt (Files app › On My iPhone › Band Lab), last ~2 MB, so a
+    /// whole night can be looked at the next day.
+    private static let logURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("bandlab-log.txt")
+    private static let fileStamp: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"; return f }()
+
+    private static func appendToLogFile(_ line: String) {
+        guard let data = line.data(using: .utf8) else { return }
+        if let h = try? FileHandle(forWritingTo: logURL) {
+            defer { try? h.close() }
+            if let size = try? h.seekToEnd(), size > 2_000_000 {
+                try? h.close()
+                if let old = try? Data(contentsOf: logURL) {
+                    try? (old.suffix(1_000_000) + data).write(to: logURL)
+                }
+                return
+            }
+            try? h.write(contentsOf: data)
+        } else {
+            try? data.write(to: logURL)
+        }
     }
 
     private static let clock: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f }()
@@ -595,7 +630,8 @@ final class BandLink: NSObject, ObservableObject {
             if e.number == 14 && abs(Int(e.unix) - bandNow) < 60 { WakeGuard.shared.doubleTap() }
             if e.name == "BOOT" || e.name.contains("CONNECTION_UP") { nextAlarmCheck = Date().addingTimeInterval(5) }
             if e.name.contains("ALARM_EXECUTED") || e.number == 57 {
-                note("alarm rang")
+                let rangAt = Date(timeIntervalSince1970: TimeInterval(Int(e.unix) - clockOffset))
+                note("band alarm rang at \(Self.fileStamp.string(from: rangAt)) (\(e.name))")
                 // Put the next alarm on once this one has finished ringing (an extra alarm may ring up to 250 s).
                 let wait = max(90, Double(ExtraAlarm.stored?.seconds ?? 0) + 20)
                 q.asyncAfter(deadline: .now() + wait) { self.applyAlarm(AlarmConfig.current, force: true) }
