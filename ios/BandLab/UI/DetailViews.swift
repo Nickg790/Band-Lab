@@ -129,6 +129,7 @@ struct RecoveryDetail: View {
                     SectionHeader("Contributors vs your usual", info: .recovery)
                 }
                 Section { trend(n) } header: { SectionHeader("Recovery trend", info: .recovery) }
+                StandUpSection(night: n, prior: prior)
                 if let c = Illness.check(n, prior: prior) {
                     Section { DetailIllnessCheckView(night: n, check: c) } header: {
                         SectionHeader("Illness check · vs your last 30 nights")
@@ -235,6 +236,7 @@ struct SleepDetail: View {
             if let n = night {
                 DetailSleepTopSections(night: n)
                 DetailSleepStageSections(night: n, prior: prior)
+                SleepBodySections(night: n, prior: prior)
                 DetailSleepVitalSections(night: n, points: series.points)
                 MetricInfoSection(.sleepPerformance)
             } else {

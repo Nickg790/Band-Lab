@@ -139,6 +139,21 @@ final class Engine: ObservableObject {
                 night.hypnoStart = st.start
                 night.hypnogram = SleepStages.encode(st.stages)
             }
+            if let b = SleepBody.analyze(Array(inside), onset: onsetBand, spo2: spo2Windows) {
+                night.positionTurns = b.turns
+                night.positionStart = onsetBand
+                night.positionTimeline = PositionCalibration.isCalibrated ? b.timeline : nil
+                night.positionMinutes = b.minutes.isEmpty ? nil : b.minutes
+                night.dipsByPosition = b.dipsByPosition.isEmpty ? nil : b.dipsByPosition
+                night.movementBursts = b.bursts
+                night.restlessMin = b.restlessMin
+            }
+            if !nap, let s = StandUpTest.find(Array(slice(wake, wake + 3 * 3600))) {
+                night.standAt = s.at
+                night.standBaseline = s.baseline
+                night.standPeak = s.peak
+                night.standSecondsToPeak = s.secondsToPeak
+            }
             if let r = Rhythm.check(inside) {
                 night.rhythmCheckedMin = r.checkedMin
                 night.irregularMin = r.irregularMin

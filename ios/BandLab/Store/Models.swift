@@ -46,6 +46,22 @@ struct Night: Codable, Identifiable, Equatable {
     // irregular rhythm. A heads-up only, not a diagnosis.
     var rhythmCheckedMin: Double? = nil
     var irregularMin: Double? = nil
+    // Sleep position (Engine/SleepBody.swift): turns, per-epoch position (needs calibration), minutes per position,
+    // blood-oxygen dips per position. Restlessness: movement bursts and minutes with movement.
+    var positionTurns: Int? = nil
+    var positionStart: Int? = nil
+    var positionTimeline: [UInt8]? = nil
+    var positionMinutes: [String: Double]? = nil
+    var dipsByPosition: [String: Int]? = nil
+    var movementBursts: Int? = nil
+    var restlessMin: Double? = nil
+    // Morning stand-up test: heart rate lying still before getting up, and the peak in the first minute after.
+    var standAt: Int? = nil
+    var standBaseline: Double? = nil
+    var standPeak: Double? = nil
+    var standSecondsToPeak: Int? = nil
+    var standRise: Double? { if let p = standPeak, let b = standBaseline { return p - b } else { return nil } }
+    var restlessPct: Double? { if let r = restlessMin, asleepMin > 0 { return min(100, r / inBedMin * 100) } else { return nil } }
 
     /// Automatically detected workouts in this cycle (sleep onset to the next sleep onset).
     var workouts: [Workout]? = nil
