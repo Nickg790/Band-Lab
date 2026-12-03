@@ -37,9 +37,9 @@ struct HypnogramChart: View {
         Chart {
             ForEach(segments) { s in
                 RectangleMark(xStart: .value("Start", s.start), xEnd: .value("End", s.end),
-                              y: .value("Stage", s.name), height: 16)
-                    .foregroundStyle(StageStyle.color(s.stage))
-                    .cornerRadius(2)
+                              y: .value("Stage", s.name), height: 18)
+                    .foregroundStyle(StageStyle.color(s.stage).gradient)
+                    .cornerRadius(3)
             }
             if let s = picked, let x = scrubX {
                 // The time is where the finger is (clamped to the night); the stage is the run covering it.
@@ -54,48 +54,109 @@ struct HypnogramChart: View {
                 AxisValueLabel(format: .dateTime.hour())
             }
         }
-        .frame(height: 150)
+        .frame(height: 160)
+        .padding(.top, 22)      // room for the scrub bubble
     }
 }
 
-/// Minutes and shares per stage, plus restorative sleep (deep + REM) vs the usual.
+/// Your long-term WHOOP stage split (average minutes and share of sleep), from the imported WHOOP days that
+/// carry stage data. nil when there are none.
+struct DetailStageAverage {
+    var light: Double, deep: Double, rem: Double, asleep: Double
+
+    static func whoop(_ days: [WhoopDay]) -> DetailStageAverage? {
+        let d = days.filter { $0.lightMin != nil && $0.deepMin != nil && $0.remMin != nil && ($0.asleepMin ?? 0) > 0 }
+        guard !d.isEmpty else { return nil }
+        let n = Double(d.count)
+        func avg(_ f: (WhoopDay) -> Double?) -> Double { d.reduce(0) { $0 + (f($1) ?? 0) } / n }
+        return DetailStageAverage(light: avg(\.lightMin), deep: avg(\.deepMin), rem: avg(\.remMin), asleep: avg(\.asleepMin))
+    }
+
+    func minutes(_ stage: Int) -> Double? {
+        switch stage {
+        case 1: return light
+        case 2: return deep
+        case 3: return rem
+        default: return nil
+        }
+    }
+}
+
+/// Minutes and shares per stage vs your WHOOP average, plus restorative sleep (deep + REM) vs the usual.
 struct StageBreakdown: View {
     let night: Night
     let prior: [Night]
 
-    private func hm(_ min: Double) -> String { durationText(min) }
-
     var body: some View {
         let asleep = max(1, night.asleepMin)
-        VStack(spacing: 8) {
-            line(3, night.remMin, share: night.remMin.map { $0 / asleep * 100 })
-            line(1, night.lightMin, share: night.lightMin.map { $0 / asleep * 100 })
-            line(2, night.deepMin, share: night.deepMin.map { $0 / asleep * 100 })
-            line(0, night.awakeMin, share: nil)
-            if let r = night.restorativePct {
-                let usual = prior.compactMap(\.restorativePct)
-                let base = usual.isEmpty ? nil : usual.reduce(0, +) / Double(usual.count)
-                HStack {
-                    Text("Restorative (deep + REM)").foregroundStyle(.secondary)
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(String(format: "%.0f%%", r)).fontWeight(.semibold).monospacedDigit()
-                            .foregroundStyle(Theme.versusUsual(r, usual: base, higherIsBetter: true))
-                        if let base { Text(String(format: "usual %.0f%%", base)).font(.caption).foregroundStyle(.secondary) }
-                    }
+        let avg = DetailStageAverage.whoop(Engine.shared.whoopDays)
+        VStack(spacing: 14) {
+            DetailStageLine(stage: 3, minutes: night.remMin, asleep: asleep, average: avg)
+            DetailStageLine(stage: 2, minutes: night.deepMin, asleep: asleep, average: avg)
+            DetailStageLine(stage: 1, minutes: night.lightMin, asleep: asleep, average: avg)
+            DetailStageLine(stage: 0, minutes: night.awakeMin, asleep: asleep, average: nil)
+            restorative
+            if avg == nil {
+                Text("Import your WHOOP history to compare each stage with your long-term average.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private var restorative: some View {
+        if let r = night.restorativePct {
+            let usual = prior.compactMap(\.restorativePct)
+            let base = usual.isEmpty ? nil : usual.reduce(0, +) / Double(usual.count)
+            HStack {
+                Text("Restorative (deep + REM)").font(.subheadline.weight(.semibold))
+                Spacer()
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(String(format: "%.0f%%", r)).font(.system(.title3, design: .rounded).weight(.bold)).monospacedDigit()
+                        .foregroundStyle(Theme.versusUsual(r, usual: base, higherIsBetter: true))
+                    if let base { Text(String(format: "usual %.0f%%", base)).font(.caption).foregroundStyle(.secondary) }
                 }
             }
         }
     }
+}
 
-    private func line(_ stage: Int, _ minutes: Double?, share: Double?) -> some View {
-        HStack {
-            Circle().fill(StageStyle.color(stage)).frame(width: 8, height: 8)
-            Text(SleepStages.name(stage))
-            Spacer()
-            Text(minutes.map { hm($0) } ?? "–").fontWeight(.semibold).monospacedDigit()
-            Text(share.map { String(format: "%.0f%%", $0) } ?? "")
-                .foregroundStyle(.secondary).monospacedDigit().frame(width: 44, alignment: .trailing)
+/// One stage: dot, name, duration and share, a bar of the share, and your WHOOP average for comparison.
+struct DetailStageLine: View {
+    let stage: Int
+    let minutes: Double?
+    let asleep: Double
+    let average: DetailStageAverage?
+
+    var body: some View {
+        let color = StageStyle.color(stage)
+        // Awake is shown as time only (its share of sleep isn't meaningful).
+        let share: Double? = stage == 0 ? nil : minutes.map { $0 / asleep * 100 }
+        let avgMin = average?.minutes(stage)
+        let avgShare: Double? = avgMin.flatMap { m in average.map { m / max(1, $0.asleep) * 100 } }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Circle().fill(color).frame(width: 9, height: 9).shadow(color: color.opacity(0.8), radius: 3)
+                Text(SleepStages.name(stage)).font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(minutes.map { durationText($0) } ?? "–").font(.system(.headline, design: .rounded)).monospacedDigit()
+                Text(share.map { String(format: "%.0f%%", $0) } ?? "")
+                    .font(.subheadline).foregroundStyle(.secondary).monospacedDigit().frame(width: 44, alignment: .trailing)
+            }
+            if let share {
+                DetailProgressBar(fraction: share / 60, color: color, height: 6)
+            }
+            if let avgMin, let avgShare {
+                HStack {
+                    Text("WHOOP avg " + durationText(avgMin) + String(format: " · %.0f%%", avgShare))
+                    Spacer()
+                    if let m = minutes {
+                        let d = m - avgMin
+                        Text((d >= 0 ? "+" : "−") + durationText(abs(d))).fontWeight(.semibold)
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
         }
     }
 }

@@ -11,8 +11,8 @@ struct LiveStrainPanel: View {
         let day = tracker.today
         let target = StrainScale.target(recovery: engine.nights.last?.recovery)
         VStack(spacing: 16) {
-            Dial(label: "Strain so far", value: day?.strain, max: 21, unit: "", color: Theme.strain, decimals: 1, big: true)
-            Text(StrainScale.category(day?.strain)).font(.headline).foregroundStyle(Theme.strain)
+            DetailHero(title: "Strain so far", value: day?.strain, max: 21, color: Theme.strain, decimals: 1,
+                       verdict: StrainScale.category(day?.strain))
             if let target { StrainTargetBar(strain: day?.strain ?? 0, target: target) }
             // Today is still building: show progress toward your usual full day, not a verdict on a partial day.
             UsualDayProgress(icon: "bolt.heart", name: "Strain so far", value: day?.strain,
@@ -38,7 +38,7 @@ struct LiveStrainPanel: View {
 
     private func tile(_ name: String, _ value: String) -> some View {
         VStack(spacing: 4) {
-            Text(value).font(.title3.weight(.bold)).monospacedDigit()
+            Text(value).font(.system(.title2, design: .rounded).weight(.bold)).monospacedDigit()
             Text(name).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
@@ -113,28 +113,14 @@ struct VO2Detail: View {
     var body: some View {
         let est = Fitness.vo2(engine.nights)
         List {
-            Section {
-                VStack(spacing: 6) {
-                    Text(est.map { String(format: "%.0f", $0.value) } ?? "–")
-                        .font(.system(size: 72, weight: .bold, design: .rounded)).monospacedDigit()
-                    Text("mL/kg/min").foregroundStyle(.secondary)
-                    if let est {
-                        Text(est.category).font(.headline).foregroundStyle(Theme.accent)
-                        Text(est.calibrated ? "Calibrated estimate" : "Not calibrated yet: enter a known value below")
-                            .font(.caption).foregroundStyle(est.calibrated ? Color.secondary : Theme.yellow)
-                    } else {
-                        Text("Needs at least 2 nights of data").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .listRowBackground(Color.clear)
-            }
+            Section { VO2Hero(estimate: est) }.listRowBackground(Color.clear)
             Section {
                 NavigationLink { FitnessAgeView() } label: { FitnessAgeRow() }
             }
-            Section("What it is") {
+            Section {
                 Text(Fitness.explanation).font(.subheadline)
-            }
+            } header: { DetailHeader("How it's estimated", info: .vo2max) }
+            MetricInfoSection(.vo2max)
             Section {
                 HStack {
                     TextField("e.g. 46", text: $anchorText).keyboardType(.decimalPad)
@@ -152,6 +138,24 @@ struct VO2Detail: View {
                 Text("Enter your last VO₂ max from WHOOP (or a lab test). From then on Band Lab tracks how it changes.")
             }
         }
+        .detailScreenStyle()
         .navigationTitle("VO₂ max")
+    }
+}
+
+/// Big glowing VO₂ max ring with its category (an estimate, labelled as such).
+private struct VO2Hero: View {
+    let estimate: Fitness.VO2?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            DetailHero(title: "VO₂ max · mL/kg/min", value: estimate?.value, max: 70, color: Theme.accent,
+                       verdict: estimate?.category,
+                       caption: estimate == nil ? "Needs at least 2 nights of data" : nil)
+            if let e = estimate {
+                Text(e.calibrated ? "Calibrated estimate" : "Not calibrated yet: enter a known value below")
+                    .font(.caption).foregroundStyle(e.calibrated ? Color.secondary : Theme.yellow)
+            }
+        }
     }
 }

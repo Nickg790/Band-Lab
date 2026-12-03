@@ -36,9 +36,11 @@ struct FitnessAgeView: View {
         List {
             Section {
                 VStack(spacing: 6) {
+                    let tint: Color = r.map { $0.age <= real ? Theme.green : Theme.yellow } ?? .secondary
                     Text(r.map { String(format: "%.0f", $0.age) } ?? "–")
-                        .font(.system(size: 72, weight: .bold, design: .rounded)).monospacedDigit()
-                        .foregroundStyle(r.map { $0.age <= real ? Theme.green : Theme.yellow } ?? .secondary)
+                        .font(.system(size: 88, weight: .heavy, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(tint)
+                        .shadow(color: tint.opacity(0.6), radius: 14)
                     Text(String(format: "fitness age · you're %.0f", real.rounded(.down))).foregroundStyle(.secondary)
                     if let r {
                         let diff = real - r.age
@@ -51,11 +53,13 @@ struct FitnessAgeView: View {
                 .listRowBackground(Color.clear)
             }
             if let r {
-                Section("What makes it up") {
-                    LabeledContent("From VO₂ max", value: String(format: "%.0f", r.vo2Part))
-                    LabeledContent("Resting heart rate", value: String(format: "%+.1f years", r.rhrYears))
-                    LabeledContent("HRV", value: String(format: "%+.1f years", r.hrvYears))
-                }
+                Section {
+                    DetailLine(name: "Age from VO₂ max", value: String(format: "%.0f", r.vo2Part))
+                    DetailLine(name: "Resting heart rate", value: String(format: "%+.1f years", r.rhrYears),
+                               color: r.rhrYears <= 0 ? Theme.green : Theme.yellow)
+                    DetailLine(name: "HRV", value: String(format: "%+.1f years", r.hrvYears),
+                               color: r.hrvYears <= 0 ? Theme.green : Theme.yellow)
+                } header: { DetailHeader("What makes it up", info: .fitnessAge) }
             }
             if months.count >= 2 {
                 Section("By month (WHOOP history + band)") {
@@ -76,14 +80,17 @@ struct FitnessAgeView: View {
                     }
                     .chartScrub($picked)
                     .frame(height: 200)
+                    .padding(.top, 22)
                     Text("Dashed line = your real age. Lower is fitter. Older months use that month's resting heart rate and HRV.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            Section("What it is") {
+            Section {
                 Text(FitnessAge.explanation).font(.subheadline)
-            }
+            } header: { DetailHeader("How it's worked out") }
+            MetricInfoSection(.fitnessAge)
         }
+        .detailScreenStyle()
         .navigationTitle("Fitness age")
     }
 }
