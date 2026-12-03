@@ -85,8 +85,16 @@ final class BandLink: NSObject, ObservableObject {
     private var rrWindow: [Int] = []
     private var lastLiveSaved = 0
     private var pendingAlarm: (fire: Date, pattern: [UInt8], extra: Bool)?
-    private var lastArmed: (fire: Date, extra: Bool)?   // what the band should hold now (checked on read-back)
     private var readbackRetried = false
+    private var verifying = false                  // the next alarm read-back comes from the watchdog
+    private var nextAlarmCheck = Date.distantPast
+    /// The alarm the band should be holding right now (survives app restarts), checked by the watchdog.
+    private var bandShould: BandAlarmState? {
+        get { UserDefaults.standard.data(forKey: "bandShouldHold").flatMap { try? JSONDecoder().decode(BandAlarmState.self, from: $0) } }
+        set { UserDefaults.standard.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "bandShouldHold") }
+    }
+    /// When the watchdog last found the band without its alarm and put it back (shown on the Alarm screen).
+    @Published private(set) var lastAutoRearm: Date? = UserDefaults.standard.object(forKey: "lastAutoRearm") as? Date
     /// The wake-up alarm the wake guard and iPhone backups were last prepared for.
     private var preparedKey: String { get { UserDefaults.standard.string(forKey: "preparedKey") ?? "" }
                                       set { UserDefaults.standard.set(newValue, forKey: "preparedKey") } }
@@ -151,7 +159,7 @@ final class BandLink: NSObject, ObservableObject {
         q.async {
             guard self.dataChannel else { self.publish { self.alarmNote = "Band not connected" }; return }
             self.setAlarm(at: Date().addingTimeInterval(300), config: a)
-            self.q.asyncAfter(deadline: .now() + 1.5) { self.send(.runAlarm, [2, Self.alarmSlot]) }
+            self.q.asyncAfter(deadline: .now() + 1.5) { self.bandShould = nil; self.send(.runAlarm, [2, Self.alarmSlot]) }
             self.q.asyncAfter(deadline: .now() + Double(a.durationSeconds) + 6) {
                 self.applyAlarm(AlarmConfig.current, force: true)
             }
@@ -188,7 +196,7 @@ final class BandLink: NSObject, ObservableObject {
     }
 
     /// Ring the armed band alarm right now (RUN_ALARM).
-    func ringBandAlarmNow() { q.async { self.send(.runAlarm, [2, Self.alarmSlot]) } }
+    func ringBandAlarmNow() { q.async { self.bandShould = nil; self.send(.runAlarm, [2, Self.alarmSlot]) } }
 
     /// Turn the band's alarm off without changing the saved settings — e.g. smart wake already got you up, so the
     /// alarm at the set time must not ring again today. A pending extra alarm stays on the band.
@@ -197,6 +205,7 @@ final class BandLink: NSObject, ObservableObject {
             if let x = ExtraAlarm.pending { self.armExtraOnBand(x, force: true); return }
             self.send(.disableAlarm, [2, 0xFF])
             self.armedKey = ""
+            self.bandShould = nil
         }
     }
 
@@ -277,6 +286,7 @@ final class BandLink: NSObject, ObservableObject {
         } else if force || !armedKey.isEmpty {
             send(.disableAlarm, [2, 0xFF])
             armedKey = ""
+            bandShould = nil
         }
 
         // The wake guard and the iPhone backups follow the wake-up alarm only.
@@ -312,8 +322,9 @@ final class BandLink: NSObject, ObservableObject {
 
     private func setAlarm(at fire: Date, pattern: [UInt8], extra: Bool) {
         pendingAlarm = (fire, pattern, extra)
-        lastArmed = (fire, extra)
+        bandShould = BandAlarmState(fire: fire, pattern: pattern, extra: extra)
         readbackRetried = false
+        verifying = false
         let t = UInt32(Int(fire.timeIntervalSince1970) + clockOffset)
         let time: [UInt8] = [UInt8(t & 0xFF), UInt8(t >> 8 & 0xFF), UInt8(t >> 16 & 0xFF), UInt8(t >> 24)]
         send(.setAlarm, [4, Self.alarmSlot] + time + [0, 0] + pattern + [0])
@@ -347,20 +358,30 @@ final class BandLink: NSObject, ObservableObject {
             let at = Date(timeIntervalSince1970: TimeInterval(t - clockOffset))
             let when = Self.dayTime.string(from: at)
             let armed = t > 0 && at > Date()
-            guard let expected = lastArmed else {
-                publish { self.alarmNote = armed ? "Armed on the band for \(when) ✓" : "The band reports no upcoming alarm" }
+            let fromWatchdog = verifying
+            verifying = false
+            guard let expected = bandShould, expected.fire > Date() else {
+                if !fromWatchdog { publish { self.alarmNote = armed ? "Armed on the band for \(when) ✓" : "The band reports no upcoming alarm" } }
                 return
             }
             if armed && abs(at.timeIntervalSince(expected.fire)) < 5 {
                 if expected.extra { publish { self.extraAlarmNote = "Band armed for \(when) ✓" } }
                 else { publish { self.alarmNote = "Armed on the band for \(when) ✓" } }
             } else if !readbackRetried && expected.fire.timeIntervalSinceNow > 65 {
-                // The band doesn't hold what we just set: set it once more.
+                // The band doesn't hold what it should: put the same alarm back (once per check).
+                let should = Self.dayTime.string(from: expected.fire)
+                note("alarm check: band holds \(armed ? when : "nothing"), should hold \(should) — setting it again")
+                setAlarm(at: expected.fire, pattern: expected.pattern, extra: expected.extra)
                 readbackRetried = true
-                note("alarm readback mismatch (band \(armed ? when : "none")) — setting it again")
-                if expected.extra, let x = ExtraAlarm.pending { setAlarm(at: x.fire, pattern: x.pattern, extra: true) }
-                else { setAlarm(at: expected.fire, config: AlarmConfig.current) }
-                readbackRetried = true
+                if fromWatchdog {
+                    let now = Date()
+                    UserDefaults.standard.set(now, forKey: "lastAutoRearm")
+                    publish {
+                        self.lastAutoRearm = now
+                        if expected.extra { self.extraAlarmNote = "The band had lost it — re-armed for \(should)…" }
+                        else { self.alarmNote = "The band had lost the alarm — re-armed for \(should)…" }
+                    }
+                }
             } else {
                 let msg = armed ? "⚠️ The band holds \(when), not \(Self.dayTime.string(from: expected.fire))"
                                 : "⚠️ The band reports no upcoming alarm"
@@ -400,6 +421,22 @@ final class BandLink: NSObject, ObservableObject {
             self.applyAlarm(AlarmConfig.current, force: true)   // the wake-up alarm goes back on the band
         }
     }
+
+    // MARK: alarm watchdog
+
+    /// Every 10 minutes (every minute in the half hour before it rings), ask the band which alarm it holds. If it
+    /// lost it (band restart, reconnect, anything) and "Keep the alarm armed" is on, the same alarm goes back on.
+    private func checkBandAlarmIfDue() {
+        guard dataChannel, Date() >= nextAlarmCheck else { return }
+        guard let s = bandShould, s.fire.timeIntervalSinceNow > 65 else { nextAlarmCheck = Date().addingTimeInterval(60); return }
+        nextAlarmCheck = Date().addingTimeInterval(s.fire.timeIntervalSinceNow < 30 * 60 ? 60 : 600)
+        verifying = true
+        readbackRetried = !AlarmConfig.current.autoRearm      // off: only report, don't fix
+        send(.getAlarm, [4, Self.alarmSlot])
+    }
+
+    /// Check the band's alarm on the next heartbeat (e.g. after the band restarted).
+    func checkBandAlarmSoon() { q.async { self.nextAlarmCheck = .distantPast } }
 
     /// Forget the band and search again (after re-pairing in pairing mode).
     func forgetBand() {
@@ -503,6 +540,7 @@ final class BandLink: NSObject, ObservableObject {
     /// Called on every heart-rate notification (≈1/s, also in the background): watchdogs and periodic sync.
     private func tick() {
         WakeGuard.shared.tick(link: self)
+        checkBandAlarmIfDue()
         if Date().timeIntervalSince(lastTickPost) >= 10 {
             lastTickPost = Date()
             NotificationCenter.default.post(name: .bandTick, object: nil)
@@ -555,6 +593,7 @@ final class BandLink: NSObject, ObservableObject {
                     number: e.number, name: e.name, date: Date(timeIntervalSince1970: TimeInterval(Int(e.unix) - clockOffset))))
             }
             if e.number == 14 && abs(Int(e.unix) - bandNow) < 60 { WakeGuard.shared.doubleTap() }
+            if e.name == "BOOT" || e.name.contains("CONNECTION_UP") { nextAlarmCheck = Date().addingTimeInterval(5) }
             if e.name.contains("ALARM_EXECUTED") || e.number == 57 {
                 note("alarm rang")
                 // Put the next alarm on once this one has finished ringing (an extra alarm may ring up to 250 s).
@@ -766,4 +805,11 @@ struct ExtraAlarm: Codable {
 
     func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.key) }
     static func clear() { UserDefaults.standard.removeObject(forKey: key) }
+}
+
+/// What the band should be holding: time, pattern block, and whether it's the extra alarm.
+struct BandAlarmState: Codable {
+    var fire: Date
+    var pattern: [UInt8]
+    var extra: Bool
 }

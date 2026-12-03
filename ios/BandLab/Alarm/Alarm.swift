@@ -40,6 +40,7 @@ struct AlarmConfig: Codable, Equatable {
     var antiSnooze = true                         // keep ringing until you're provably up
     var stepsToDismiss = 40                       // walking this many steps counts as up
     var phoneBackup = true                        // iPhone system alarms as backup (ring even on silent)
+    var autoRearm = true                          // check the band keeps holding the alarm; put it back if it lost it
     var relapseWatch = true                       // ring again if you fall back asleep after getting up
     var watchMinutes = 20
 
@@ -94,6 +95,7 @@ struct AlarmConfig: Codable, Equatable {
         antiSnooze = (try? c.decode(Bool.self, forKey: .antiSnooze)) ?? d.antiSnooze
         stepsToDismiss = (try? c.decode(Int.self, forKey: .stepsToDismiss)) ?? d.stepsToDismiss
         phoneBackup = (try? c.decode(Bool.self, forKey: .phoneBackup)) ?? d.phoneBackup
+        autoRearm = (try? c.decode(Bool.self, forKey: .autoRearm)) ?? d.autoRearm
         relapseWatch = (try? c.decode(Bool.self, forKey: .relapseWatch)) ?? d.relapseWatch
         watchMinutes = (try? c.decode(Int.self, forKey: .watchMinutes)) ?? d.watchMinutes
         smartWake = (try? c.decode(Bool.self, forKey: .smartWake)) ?? d.smartWake

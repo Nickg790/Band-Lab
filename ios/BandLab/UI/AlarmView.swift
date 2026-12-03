@@ -52,6 +52,13 @@ struct AlarmView: View {
                     caption("Tap the days it should ring. At least one day stays on.")
                 }
                 .disabled(!alarm.enabled)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Re-arm automatically", isOn: $alarm.autoRearm)
+                    caption(alarm.autoRearm
+                            ? "Checks the band every 10 minutes (every minute in the last half hour) and puts the alarm back if the band ever drops it." + (link.lastAutoRearm.map { " Last re-armed: " + $0.formatted(date: .abbreviated, time: .shortened) + "." } ?? "")
+                            : "Off: the app only warns you if the band drops the alarm.")
+                }
+                .disabled(!alarm.enabled)
             } footer: {
                 Text(link.alarmNote.isEmpty ? "The band vibrates on your wrist by itself, even if your phone is off or across the room."
                                             : link.alarmNote)
