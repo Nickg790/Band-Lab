@@ -77,7 +77,7 @@ final class WakeGuard: ObservableObject {
     /// Why smart wake rang early this morning (shown on the wake-up screen).
     @Published private(set) var smartWakeNote: String?
 
-    static let backupOffsetsMin = [2, 6, 10, 15, 20, 30]
+    static let backupOffsetsMin = [2, 6, 10, 15, 20, 25, 30, 40, 50, 60, 75, 90]
     static let rehearsalBackupOffsetsMin = [3, 5]
     static let rehearsalWatchMinutes = 5
     static let stillMinutes = 5                    // lying still this long during the stay-up check rings again
@@ -91,6 +91,7 @@ final class WakeGuard: ObservableObject {
     private var nextBandRing = Date.distantPast   // when the next strong band alarm goes on while you're not up
     private var bandRingingUntil = Date.distantPast
     private var lastNetCheck = Date.distantPast
+    private var lastBandRing = Date.distantPast    // any band alarm (wake-up, extra, repeat) — its buzz isn't you moving
 
     /// The set time of the morning in progress.
     private var morningFire: Date? {
@@ -149,7 +150,10 @@ final class WakeGuard: ObservableObject {
         }
         eventObserver = NotificationCenter.default.addObserver(forName: .bandEvent, object: nil, queue: nil) { [weak self] n in
             guard let self, let e = n.object as? BandEvent else { return }
-            if e.number == 57 || e.name.contains("ALARM_EXECUTED") { self.bandAlarmRang(at: e.date) }
+            if e.number == 57 || e.name.contains("ALARM_EXECUTED") {
+                self.lastBandRing = e.date
+                self.bandAlarmRang(at: e.date)
+            }
         }
     }
 
@@ -347,7 +351,7 @@ final class WakeGuard: ObservableObject {
         case let .waiting(at):
             if !rehearsing && config.smartWake { smartWakeCheck(setTime: at, config: config, now: now) }
         case let .ringing(since):
-            if now.timeIntervalSince(since) > 90 * 60 {
+            if now.timeIntervalSince(max(since, morningFire ?? since)) > 90 * 60 {   // from the set time
                 link.noteFromGuard("wake guard: gave up after 90 min")
                 if !rehearsing { morningDoneFor = morningFire }
                 finish(); return
@@ -534,6 +538,10 @@ final class WakeGuard: ObservableObject {
     private func smartWakeCheck(setTime at: Date, config: AlarmConfig, now: Date) {
         let windowStart = at.addingTimeInterval(-TimeInterval(config.smartWindowMin * 60))
         guard now >= windowStart, now < at, now.timeIntervalSince(lastSmartCheck) >= 60, !smartChecking else { return }
+        // The band's own vibration (e.g. an extra alarm) looks like movement: ignore the 6 minutes after any band
+        // alarm, and an extra alarm that's about to ring. (3 Dec 2026: the 07:30 extra alarm triggered smart wake.)
+        let extraFire = ExtraAlarm.stored?.fire ?? .distantPast
+        if now.timeIntervalSince(lastBandRing) < 6 * 60 || abs(now.timeIntervalSince(extraFire)) < 6 * 60 { return }
         lastSmartCheck = now
         smartChecking = true
         analysisQ.async {
@@ -619,7 +627,12 @@ final class WakeGuard: ObservableObject {
         publish {
             self.phase = .ringing(now); self.stepsSinceAlarm = 0; self.pausedUntil = .distantPast; self.smartWakeNote = note
         }
-        if config.phoneBackup { schedulePhoneBackups(fire: now, offsets: Self.offsets(config)) }
+        if config.phoneBackup {
+            // iPhone alarms soon after the early ring AND the full set from the set time, so they never run out early.
+            let fromSet = Self.offsets(config).map { $0 + Int((at.timeIntervalSince(now) / 60).rounded()) }
+            let offs = Array(Set([2, 6, 10] + fromSet)).sorted()
+            schedulePhoneBackups(fire: now, offsets: offs)
+        }
     }
 
     // MARK: rehearsal

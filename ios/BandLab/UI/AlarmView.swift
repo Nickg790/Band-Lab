@@ -173,7 +173,7 @@ struct AlarmView: View {
                 }
             } header: { Text("iPhone backup") } footer: {
                 Text(alarm.antiSnooze
-                     ? "Like the Clock app, at +2, +6, +10, +15, +20 and +30 minutes. They ring even on silent and in Focus, and only while you haven't walked your steps. If the band or Bluetooth ever fails, these still wake you."
+                     ? "Like the Clock app, at +2, +6, +10, +15, +20, +25, +30, +40, +50, +60, +75 and +90 minutes after your set time. They ring even on silent and in Focus, and only while you haven't walked your steps. If the band or Bluetooth ever fails, these still wake you."
                      : "One iPhone alarm 2 minutes after the band, even on silent and in Focus.")
             }
 
