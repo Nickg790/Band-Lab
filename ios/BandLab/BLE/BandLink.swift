@@ -466,8 +466,7 @@ final class BandLink: NSObject, ObservableObject {
     private func note(_ s: String) {
         let line = "\(Self.clock.string(from: Date()))  \(s)"
         publish { self.log = Array((self.log + [line]).suffix(1500)) }
-        Self.appendToLogFile("\(Self.fileStamp.string(from: Date()))  \(s)
-")
+        Self.appendToLogFile("\(Self.fileStamp.string(from: Date()))  \(s)\n")
     }
 
     /// The log is also kept in Documents/bandlab-log.txt (Files app › On My iPhone › Band Lab), last ~2 MB, so a
