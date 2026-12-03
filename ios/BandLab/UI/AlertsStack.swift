@@ -44,16 +44,16 @@ struct AlertsStack: View {
 
     private func card(_ i: Item) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: i.icon).font(.title3).foregroundStyle(i.color).frame(width: 26)
+            Image(systemName: i.icon).font(.subheadline.weight(.bold)).foregroundStyle(i.color)
+                .frame(width: 34, height: 34)
+                .background(i.color.opacity(0.16), in: Circle())
             VStack(alignment: .leading, spacing: 3) {
-                Text(i.title).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                Text(i.title).font(.subheadline.weight(.bold)).fixedSize(horizontal: false, vertical: true)
                 Text(i.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(i.color.opacity(0.6), lineWidth: 1))
+        .cardStyle(padding: 12, tint: i.color)
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 }

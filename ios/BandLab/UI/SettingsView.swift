@@ -28,6 +28,7 @@ struct SettingsView: View {
                     NavigationLink("Pair a band") { PairingHelp() }
                     NavigationLink("Connection log") { LogView() }
                 }
+                .listRowBackground(Theme.card)
                 Section("You") {
                     DatePicker("Birthday", selection: $profile.birthDate, displayedComponents: .date)
                     Picker("Sex", selection: $profile.isMale) { Text("Male").tag(true); Text("Female").tag(false) }
@@ -35,6 +36,7 @@ struct SettingsView: View {
                     Stepper(String(format: "Weight %.1f kg (%.0f lb)", profile.weightKg, profile.weightKg * 2.20462),
                             value: $profile.weightKg, in: 35...250, step: 0.5)
                 }
+                .listRowBackground(Theme.card)
                 .onChange(of: profile) { _, p in Profile.current = p }
                 Section {
                     Stepper("Keep raw data \(rawDays) days", value: $rawDays, in: 3...60, step: 1)
@@ -50,6 +52,7 @@ struct SettingsView: View {
                 } header: { Text("Storage") } footer: {
                     Text("Raw second-by-second data is stored compressed (about 3 MB a day) and removed after this many days. Nightly results, trends and check-ins are kept forever (a few KB a day).")
                 }
+                .listRowBackground(Theme.card)
                 Section {
                     Button("Import WHOOP export (physiological_cycles.csv or its folder)") { importing = true }
                     LabeledContent("Imported days", value: "\(engine.whoopDays.count)")
@@ -58,7 +61,9 @@ struct SettingsView: View {
                 } header: { Text("History") } footer: {
                     Text("Your WHOOP history comes built into the app. Import is only needed for a newer WHOOP export.")
                 }
+                .listRowBackground(Theme.card)
             }
+            .screenBackground()
             .navigationTitle("More")
             .fileImporter(isPresented: $importing, allowedContentTypes: [.commaSeparatedText, .plainText, .folder, .data]) { result in
                 switch result {
@@ -88,6 +93,7 @@ struct PairingHelp: View {
             Text("4. Tap the button below and accept the iPhone's pairing request.")
             Button("Search and pair") { link.forgetBand() }
         }
+        .screenBackground()
         .navigationTitle("Pair a band")
     }
 }
@@ -96,6 +102,7 @@ struct LogView: View {
     @EnvironmentObject var link: BandLink
     var body: some View {
         List(link.log.reversed(), id: \.self) { Text($0).font(.caption.monospaced()) }
+            .screenBackground()
             .navigationTitle("Log")
     }
 }
@@ -183,7 +190,7 @@ struct BatteryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Battery")
-            Text(watch.summary).font(.footnote).foregroundStyle(.secondary)
+            Text(watch.summary).monospacedDigit().font(.footnote).foregroundStyle(.secondary)
             Text("You get a reminder during the day if it won't last through the night and your alarm.")
                 .font(.caption2).foregroundStyle(.secondary)
         }

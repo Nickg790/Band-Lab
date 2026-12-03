@@ -64,51 +64,54 @@ struct InsightsStack: View {
         let color = signs >= 3 ? Theme.red : Theme.yellow
         return VStack(alignment: .leading, spacing: 6) {
             Label(Illness.title(signs), systemImage: "exclamationmark.triangle.fill")
-                .font(.headline).foregroundStyle(color)
+                .font(.headline.weight(.heavy)).foregroundStyle(color)
             Text(Illness.advice(signs)).font(.subheadline).foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(color.opacity(0.6), lineWidth: 1))
+        .cardStyle(tint: color)
     }
 
     private func rhythmLine(_ minutes: Double) -> some View {
         let nights = engine.nights.suffix(7).filter { ($0.irregularMin ?? 0) >= 1 }.count
         return HStack(spacing: 10) {
-            Image(systemName: "waveform.path.ecg").foregroundStyle(Theme.yellow)
+            iconBadge("waveform.path.ecg", Theme.yellow)
             Text(String(format: "%.0f min of irregular heart rhythm while asleep", minutes))
             Text(nights > 1 ? "· \(nights) of last 7 nights" : "· heads-up").foregroundStyle(.secondary)
             Spacer()
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
         }
         .font(.subheadline)
+        .cardStyle(padding: 12)
     }
 
     private func dipsLine(_ dips: Int) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "drop").foregroundStyle(Theme.yellow)
+            iconBadge("drop.fill", Theme.yellow)
             Text("\(dips) blood-oxygen dip\(dips == 1 ? "" : "s") overnight")
             Text("· informational").foregroundStyle(.secondary)
             Spacer()
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
         }
         .font(.subheadline)
-        .padding(12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .cardStyle(padding: 12)
+    }
+
+    /// Small tinted circle behind a symbol, matching the other rows on Today.
+    private func iconBadge(_ name: String, _ color: Color) -> some View {
+        Image(systemName: name).font(.subheadline.weight(.semibold)).foregroundStyle(color)
+            .frame(width: 34, height: 34)
+            .background(color.opacity(0.15), in: Circle())
     }
 
     private var activitiesCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(isLatest ? "ACTIVITIES TODAY" : "ACTIVITIES").font(.footnote.weight(.bold)).tracking(0.8)
-                    .foregroundStyle(.secondary)
+                Text(isLatest ? "ACTIVITIES TODAY" : "ACTIVITIES").font(.caption.weight(.heavy)).tracking(1.2)
+                    .foregroundStyle(Theme.secondaryText)
                 Spacer()
                 Text("detected automatically").font(.caption).foregroundStyle(.secondary)
             }
             ForEach(workouts) { WorkoutRow(workout: $0) }
         }
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .cardStyle()
     }
 }
