@@ -88,6 +88,25 @@ final class WakeGuard: ObservableObject {
     private var lastStepCheck = Date.distantPast
     private var lastRelapseCheck = Date.distantPast
     private var deferredFire: Date?               // next day's alarm, armed once this morning is over
+    private var nextBandRing = Date.distantPast   // when the next strong band alarm goes on while you're not up
+    private var bandRingingUntil = Date.distantPast
+    private var lastNetCheck = Date.distantPast
+
+    /// The set time of the morning in progress.
+    private var morningFire: Date? {
+        get { UserDefaults.standard.object(forKey: "morningFire") as? Date }
+        set { UserDefaults.standard.set(newValue, forKey: "morningFire") }
+    }
+    /// The set time you were confirmed up for (or turned off with the emergency control): never rung again.
+    private var morningDoneFor: Date? {
+        get { UserDefaults.standard.object(forKey: "morningDoneFor") as? Date }
+        set { UserDefaults.standard.set(newValue, forKey: "morningDoneFor") }
+    }
+    /// Alarm times that were armed (last few), so the safety net only rings for alarms that really were set.
+    private var armedMornings: [Date] {
+        get { (UserDefaults.standard.array(forKey: "armedMornings") as? [Date]) ?? [] }
+        set { UserDefaults.standard.set(Array(newValue.suffix(6)), forKey: "armedMornings") }
+    }
 
     // rehearsal
     private var rehearsing = false
@@ -194,6 +213,7 @@ final class WakeGuard: ObservableObject {
         }
         current = .waiting(fire)
         morningStart = nil
+        if !armedMornings.contains(where: { abs($0.timeIntervalSince(fire)) < 60 }) { armedMornings += [fire] }
         publish { self.phase = .waiting(fire); self.stepsSinceAlarm = 0; self.smartWakeNote = nil; self.emergencyUnlockAt = nil }
         UserDefaults.standard.set(fire, forKey: "wakeFire")
         if config.phoneBackup { schedulePhoneBackups(fire: fire, offsets: Self.offsets(config)) } else { cancelPhoneBackups() }
@@ -223,6 +243,14 @@ final class WakeGuard: ObservableObject {
         smartBuzzUntil = .distantPast
         let config = AlarmConfig.current
         BandLink.shared.noteFromGuard("wake guard: up (\(reason))")
+        if !rehearsing {
+            morningDoneFor = smartFiredFor ?? morningFire
+            if smartFiredFor == nil && nextBandRing != .distantPast {
+                BandLink.shared.disableBandAlarm()     // the repeat band alarm must not ring now that you're up
+            }
+        }
+        nextBandRing = .distantPast
+        bandRingingUntil = .distantPast
         if rehearsing { updateReport { $0.upReason = reason } }
         if let set = smartFiredFor {
             smartFiredFor = nil
@@ -263,8 +291,10 @@ final class WakeGuard: ObservableObject {
             return
         }
         current = .up
+        nextBandRing = .distantPast
         publish { self.phase = .up }
         UserDefaults.standard.removeObject(forKey: "wakeFire")
+        BandLink.shared.armAlarm(force: false)
         if let next = deferredFire {
             deferredFire = nil
             prepare(for: next, config: AlarmConfig.current)
@@ -292,28 +322,64 @@ final class WakeGuard: ObservableObject {
         let now = Date()
         let config = AlarmConfig.current
         if rehearsing && now > rehearsalDeadline { endRehearsal(outcome: "Timed out after 20 min"); return }
+        // SAFETY NET (3 Dec 2026: the band rang at 08:00 but the app never started waking you): whatever state the
+        // app is in, if an alarm that was armed has passed in the last 90 minutes and you haven't been confirmed up,
+        // start waking you now.
+        if !rehearsing, !isRinging, !watching, now.timeIntervalSince(lastNetCheck) >= 5 {
+            lastNetCheck = now
+            if config.enabled, config.antiSnooze,
+               let due = config.nextFire(after: now.addingTimeInterval(-90 * 60 - 30)), due <= now,
+               !{ if case let .waiting(w) = current { return abs(w.timeIntervalSince(due)) < 60 } else { return false } }(),
+               armedMornings.contains(where: { abs($0.timeIntervalSince(due)) < 60 }),
+               morningDoneFor.map({ abs($0.timeIntervalSince(due)) > 60 }) ?? true,
+               skipFire.map({ abs($0.timeIntervalSince(due)) > 60 }) ?? true {
+                link.noteFromGuard("wake guard: \(Self.hhmm.string(from: due)) has passed and you're not up — waking you now (was \(current))")
+                beginRinging(since: now, set: due)
+                if config.phoneBackup { schedulePhoneBackups(fire: now, offsets: Self.offsets(config)) }
+                return
+            }
+        }
         switch current {
         case let .waiting(at) where now >= at:
-            startMorning(at)
-            current = .ringing(at)
-            publish { self.phase = .ringing(at) }
+            beginRinging(since: at, set: at)
+            link.noteFromGuard("wake guard: \(Self.hhmm.string(from: at)) — ringing, counting steps")
             if rehearsing { updateReport { $0.ringingSince = at } }
         case let .waiting(at):
             if !rehearsing && config.smartWake { smartWakeCheck(setTime: at, config: config, now: now) }
         case let .ringing(since):
-            if now.timeIntervalSince(since) > 45 * 60 { finish(); return }
+            if now.timeIntervalSince(since) > 90 * 60 {
+                link.noteFromGuard("wake guard: gave up after 90 min")
+                if !rehearsing { morningDoneFor = morningFire }
+                finish(); return
+            }
             // Smart wake rang before the band's own alarm: the app plays the pattern for the whole ringing time.
             if now < smartBuzzUntil, now > pausedLocal, now.timeIntervalSince(lastBuzz) > max(8, config.patternSeconds * 6 + 1) {
                 lastBuzz = now
                 link.buzz(effects: config.effects, loops: 6)
             }
             guard config.antiSnooze else {
-                if now.timeIntervalSince(since) > Double(config.durationSeconds) + 60 { finish() }
+                if now.timeIntervalSince(since) > Double(config.durationSeconds) + 60 {
+                    if !rehearsing { morningDoneFor = morningFire }
+                    finish()
+                }
                 return
             }
-            // re-buzz every 75 s after the band's own alarm, unless paused by a double-tap
-            if now > pausedLocal, now.timeIntervalSince(since) > Double(config.durationSeconds) + 15,
-               now.timeIntervalSince(lastBuzz) > 75 {
+            // Not up yet: put the band's own alarm on again (its strongest pattern) — it vibrates far harder and
+            // longer than the app's buzzes and rings even if the phone goes quiet. Again and again until you're up.
+            if !rehearsing, now >= nextBandRing {
+                var strong = config
+                strong.strength = .max
+                strong.durationSeconds = max(config.durationSeconds, 120)
+                let at = now.addingTimeInterval(65)
+                BandLink.shared.armBandAlarm(at: at, config: strong)
+                bandRingingUntil = at.addingTimeInterval(Double(strong.durationSeconds))
+                nextBandRing = bandRingingUntil.addingTimeInterval(10)
+                link.noteFromGuard("wake guard: not up yet — band alarm again at \(Self.hhmmss.string(from: at))")
+            }
+            // Between the band alarms the app buzzes too (every 20 s), unless paused by a double-tap.
+            let bandBusy = now >= bandRingingUntil.addingTimeInterval(-Double(max(config.durationSeconds, 120))) && now < bandRingingUntil
+            if now > pausedLocal, !bandBusy, now.timeIntervalSince(since) > Double(config.durationSeconds) + 5,
+               now.timeIntervalSince(lastBuzz) > 20 {
                 lastBuzz = now
                 link.ringPattern(config)
             }
@@ -335,7 +401,8 @@ final class WakeGuard: ObservableObject {
                 if lyingStill(minutes: rehearsing ? Self.rehearsalStillMinutes : Self.stillMinutes) {
                     link.noteFromGuard("wake guard: lying still — ringing again")
                     startMorning(now)
-        current = .ringing(now)
+                    current = .ringing(now)
+                    nextBandRing = now.addingTimeInterval(30)
                     lastBuzz = now
                     lastStepCheck = Date.distantPast
                     phoneStepsLocal = 0
@@ -352,6 +419,20 @@ final class WakeGuard: ObservableObject {
         default:
             break
         }
+    }
+
+    /// Start waking you: ringing from `since` for the alarm set at `set`. The band's own alarm is ringing now
+    /// (or just did); the next strong band alarm follows when it has finished.
+    private func beginRinging(since: Date, set: Date) {
+        startMorning(since)
+        morningFire = set
+        current = .ringing(since)
+        lastStepCheck = .distantPast
+        let config = AlarmConfig.current
+        let bandEnd = set.addingTimeInterval(Double(config.durationSeconds))
+        bandRingingUntil = bandEnd
+        nextBandRing = max(Date(), bandEnd.addingTimeInterval(10))
+        publish { self.phase = .ringing(since) }
     }
 
     /// Starts this morning's clock for the emergency lock.
@@ -523,6 +604,8 @@ final class WakeGuard: ObservableObject {
         let config = AlarmConfig.current
         smartFiredFor = at
         startMorning(now)
+        morningFire = at
+        nextBandRing = at.addingTimeInterval(Double(config.durationSeconds) + 20)   // band rings at the set time anyway
         current = .ringing(now)
         lastBuzz = now
         lastStepCheck = .distantPast
@@ -626,6 +709,9 @@ final class WakeGuard: ObservableObject {
         smartBuzzUntil = .distantPast
         pausedLocal = .distantPast
         BandLink.shared.noteFromGuard("wake guard: turned off for this morning (emergency control)")
+        morningDoneFor = pendingSet ?? morningFire
+        nextBandRing = .distantPast
+        if pendingSet == nil { BandLink.shared.disableBandAlarm() }
         if let set = pendingSet {
             skipFire = set
             BandLink.shared.disableBandAlarm()
@@ -675,6 +761,7 @@ final class WakeGuard: ObservableObject {
     }
 
     private static let hhmm: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
+    private static let hhmmss: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f }()
 
     // MARK: iPhone backup alarms (AlarmKit, iOS 26)
 

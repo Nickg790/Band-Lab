@@ -248,6 +248,11 @@ final class BandLink: NSObject, ObservableObject {
             }
             return
         }
+        // LOCK while you're being woken: the wake guard owns the band (it keeps putting the alarm on again).
+        if WakeGuard.shared.ringing && !WakeGuard.shared.isRehearsing {
+            if lockLogged != .distantPast { lockLogged = .distantPast; note("alarm: waking you up — the wake guard has the band") }
+            return
+        }
         // LOCK for the extra alarm: from 1 minute before it until it has finished ringing, leave the band alone.
         if let x = ExtraAlarm.stored, armedKey.hasPrefix("x\(Int(x.fire.timeIntervalSince1970))-"),
            x.fire.timeIntervalSinceNow <= 62, x.fire.timeIntervalSinceNow > -(Double(x.seconds) + 15) {
