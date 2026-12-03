@@ -126,12 +126,12 @@ struct RecoveryDetail: View {
             if let n = night {
                 Section { hero(n) }.listRowBackground(Color.clear)
                 Section { DetailRecoveryContributors(night: n) } header: {
-                    DetailHeader("Contributors vs your usual", info: .recovery)
+                    SectionHeader("Contributors vs your usual", info: .recovery)
                 }
-                Section { trend(n) } header: { DetailHeader("Recovery trend", info: .recovery) }
+                Section { trend(n) } header: { SectionHeader("Recovery trend", info: .recovery) }
                 if let c = Illness.check(n, prior: prior) {
                     Section { DetailIllnessCheckView(night: n, check: c) } header: {
-                        DetailHeader("Illness check · vs your last 30 nights")
+                        SectionHeader("Illness check · vs your last 30 nights")
                     }
                 }
                 Section {
@@ -255,9 +255,9 @@ private struct DetailSleepTopSections: View {
     var body: some View {
         let n = night
         Section { hero }.listRowBackground(Color.clear)
-        Section { DetailSleepNeedView(night: n) } header: { DetailHeader("Hours vs needed", info: .sleepDebt) }
-        Section { trend } header: { DetailHeader("Hours of sleep", info: .sleepPerformance) }
-        Section { DetailSleepConsistencyView(night: n) } header: { DetailHeader("Consistency", info: .sleepConsistency) }
+        Section { DetailSleepNeedView(night: n) } header: { SectionHeader("Hours vs needed", info: .sleepDebt) }
+        Section { trend } header: { SectionHeader("Hours of sleep", info: .sleepPerformance) }
+        Section { DetailSleepConsistencyView(night: n) } header: { SectionHeader("Consistency", info: .sleepConsistency) }
     }
 
     private var hero: some View {
@@ -301,7 +301,7 @@ private struct DetailSleepNeedView: View {
         let frac = n.sleepNeedMin > 0 ? n.asleepMin / n.sleepNeedMin : 0
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text(hours(n.asleepMin)).font(.system(.title, design: .rounded).weight(.heavy)).monospacedDigit()
+                Text(hours(n.asleepMin)).font(Theme.number(30, .heavy)).monospacedDigit()
                 Text("of " + hours(n.sleepNeedMin) + " needed").foregroundStyle(.secondary)
                 Spacer()
                 Text(String(format: "%.0f%%", frac * 100)).font(.headline).monospacedDigit()
@@ -424,14 +424,14 @@ private struct DetailSleepStageSections: View {
                 HypnogramChart(segments: segments).padding(.vertical, 4)
                 StageBreakdown(night: n, prior: prior)
                 DetailNote(StageStyle.note)
-            } header: { DetailHeader("Sleep stages · estimate", info: .sleepStages) }
+            } header: { SectionHeader("Sleep stages · estimate", info: .sleepStages) }
             Section { DetailSleepDisturbances(night: n, segments: segments) } header: {
-                DetailHeader("Disturbances · estimate", info: .sleepEfficiency)
+                SectionHeader("Disturbances · estimate", info: .sleepEfficiency)
             }
         } else {
             Section {
                 DetailNote("Sleep stages (an estimate) appear for nights scored with band data after this update.")
-            } header: { DetailHeader("Sleep stages", info: .sleepStages) }
+            } header: { SectionHeader("Sleep stages", info: .sleepStages) }
         }
     }
 }
@@ -480,9 +480,9 @@ private struct DetailSleepVitalSections: View {
         Section {
             HRChart(points: points, color: Theme.sleep)
             DetailHRSummary(points: points)
-        } header: { DetailHeader("Heart rate overnight", info: .heartRate) }
-        Section { vitals } header: { DetailHeader("Vitals vs your usual", info: .respiratoryRate) }
-        Section { DetailSleepOxygenView(night: n, usual: usual(.spo2)) } header: { DetailHeader("Blood oxygen", info: .bloodOxygen) }
+        } header: { SectionHeader("Heart rate overnight", info: .heartRate) }
+        Section { vitals } header: { SectionHeader("Vitals vs your usual", info: .respiratoryRate) }
+        Section { DetailSleepOxygenView(night: n, usual: usual(.spo2)) } header: { SectionHeader("Blood oxygen", info: .bloodOxygen) }
         if let checked = n.rhythmCheckedMin {
             let irr = n.irregularMin ?? 0
             Section {
@@ -490,7 +490,7 @@ private struct DetailSleepVitalSections: View {
                 Row(name: "Irregular rhythm", value: irr >= 1 ? durationText(irr) : "None found",
                     color: irr >= 1 ? Theme.yellow : Theme.green)
                 DetailNote(Rhythm.note)
-            } header: { DetailHeader("Heart rhythm", info: .heartRhythm) }
+            } header: { SectionHeader("Heart rhythm", info: .heartRhythm) }
         }
         room
     }
@@ -518,7 +518,7 @@ private struct DetailSleepVitalSections: View {
                 if let f = RoomCheck.finding(nights: engine.nights, whoop: engine.whoopDays) {
                     DetailNote(RoomCheck.findingText(f))
                 }
-            } header: { DetailHeader("Room check", info: .skinTemp) }
+            } header: { SectionHeader("Room check", info: .skinTemp) }
         }
     }
 }
@@ -583,18 +583,18 @@ struct StrainDetail: View {
             if let n = night {
                 Section { DetailStrainHero(night: n, strain: strain, isToday: isToday) }.listRowBackground(Color.clear)
                 Section { DetailStrainDayTotals(night: n, isToday: isToday) } header: {
-                    DetailHeader(isToday ? "Today so far vs your usual day" : "Day vs your usual day", info: .calories)
+                    SectionHeader(isToday ? "Today so far vs your usual day" : "Day vs your usual day", info: .calories)
                 }
-                Section { trend(n) } header: { DetailHeader("Strain trend", info: .strain) }
+                Section { trend(n) } header: { SectionHeader("Strain trend", info: .strain) }
                 Section {
                     HRChart(points: series.points, color: Theme.strain)
                     DetailHRSummary(points: series.points)
-                } header: { DetailHeader("Heart rate", info: .heartRate) }
+                } header: { SectionHeader("Heart rate", info: .heartRate) }
                 if !zones.isEmpty {
-                    Section { DetailZoneList(minutes: zones) } header: { DetailHeader("Time in heart-rate zones", info: .heartZones) }
+                    Section { DetailZoneList(minutes: zones) } header: { SectionHeader("Time in heart-rate zones", info: .heartZones) }
                 }
                 Section { DetailStrainWorkouts(workouts: workouts) } header: {
-                    DetailHeader("Activities · detected automatically")
+                    SectionHeader("Activities · detected automatically")
                 }
                 Section { DetailNote(StrainScale.explanation) }
                 MetricInfoSection(.strain)

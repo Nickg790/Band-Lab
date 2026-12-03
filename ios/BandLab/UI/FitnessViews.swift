@@ -38,12 +38,11 @@ struct LiveStrainPanel: View {
 
     private func tile(_ name: String, _ value: String) -> some View {
         VStack(spacing: 4) {
-            Text(value).font(.system(.title2, design: .rounded).weight(.bold)).monospacedDigit()
+            Text(value).font(Theme.number(22, .bold)).monospacedDigit()
             Text(name).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+        .cardStyle(padding: 12)
     }
 }
 
@@ -58,7 +57,7 @@ struct StrainTargetBar: View {
                 let w = g.size.width
                 let x = { (v: Double) in CGFloat(v / 21) * w }
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.line).frame(height: 10)
+                    Capsule().fill(Theme.track).frame(height: 10)
                     Capsule().fill(Theme.strain.opacity(0.35))
                         .frame(width: x(target.upperBound) - x(target.lowerBound), height: 10)
                         .offset(x: x(target.lowerBound))
@@ -74,8 +73,7 @@ struct StrainTargetBar: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             }
         }
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .cardStyle()
     }
 }
 
@@ -98,8 +96,7 @@ struct ZoneBars: View {
                 }
             }
         }
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .cardStyle()
     }
 }
 
@@ -119,7 +116,7 @@ struct VO2Detail: View {
             }
             Section {
                 Text(Fitness.explanation).font(.subheadline)
-            } header: { DetailHeader("How it's estimated", info: .vo2max) }
+            } header: { SectionHeader("How it's estimated", info: .vo2max) }
             MetricInfoSection(.vo2max)
             Section {
                 HStack {

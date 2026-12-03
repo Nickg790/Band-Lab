@@ -7,52 +7,7 @@ import SwiftUI
 
 // MARK: - Ring header
 
-/// Big glowing ring with a bold rounded number in the middle (the hero of each detail screen).
-struct DetailRing: View {
-    let value: Double?
-    let max: Double
-    let color: Color
-    var unit: String = ""
-    var decimals = 0
-    var size: CGFloat = 196
-    var line: CGFloat = 16
-
-    private var fraction: Double { Swift.min(1, Swift.max(0, (value ?? 0) / max)) }
-    private var valueText: String { value.map { String(format: "%.\(decimals)f", $0) } ?? "–" }
-
-    var body: some View {
-        ZStack {
-            Circle().stroke(color.opacity(0.14), lineWidth: line)
-            arc
-            VStack(spacing: 0) {
-                Text(valueText)
-                    .font(.system(size: size * 0.29, weight: .heavy, design: .rounded))
-                    .monospacedDigit()
-                    .minimumScaleFactor(0.5)
-                    .lineLimit(1)
-                if !unit.isEmpty && value != nil {
-                    Text(unit).font(.system(size: size * 0.09, weight: .bold, design: .rounded)).foregroundStyle(.secondary)
-                }
-            }
-            .padding(line * 1.6)
-        }
-        .frame(width: size, height: size)
-    }
-
-    private var arc: some View {
-        Circle()
-            .trim(from: 0, to: CGFloat(fraction))
-            .stroke(AngularGradient(colors: [color.opacity(0.55), color], center: .center,
-                                    startAngle: .degrees(0), endAngle: .degrees(360 * fraction)),
-                    style: StrokeStyle(lineWidth: line, lineCap: .round))
-            .rotationEffect(.degrees(-90))
-            .shadow(color: color.opacity(0.7), radius: 10)
-            .shadow(color: color.opacity(0.35), radius: 22)
-            .animation(.easeOut(duration: 0.8), value: value)
-    }
-}
-
-/// Ring + title + a one-line verdict + an optional caption, centred, on the black background.
+/// Big glowing ring (shared `ScoreRing`) + a one-line verdict + an optional caption, centred, on the black background.
 struct DetailHero: View {
     let title: String
     let value: Double?
@@ -64,9 +19,10 @@ struct DetailHero: View {
     var caption: String? = nil
 
     var body: some View {
-        VStack(spacing: 10) {
-            DetailRing(value: value, max: max, color: color, unit: unit, decimals: decimals)
-            Text(title.uppercased()).font(.caption.weight(.heavy)).tracking(1.4).foregroundStyle(.secondary)
+        VStack(spacing: 6) {
+            // The shared ring (Components.swift), hero-sized.
+            ScoreRing(value: value, max: max, label: title, unit: unit, color: color, decimals: decimals,
+                      size: 184, lineWidth: 16)
             if let verdict, !verdict.isEmpty {
                 Text(verdict).font(.title3.weight(.bold)).foregroundStyle(color).multilineTextAlignment(.center)
             }
@@ -77,23 +33,6 @@ struct DetailHero: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
-    }
-}
-
-// MARK: - Section header
-
-/// Section title with an ⓘ that opens the plain-language explanation of the metric.
-struct DetailHeader: View {
-    let title: String
-    var info: MetricInfo? = nil
-    init(_ title: String, info: MetricInfo? = nil) { self.title = title; self.info = info }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title).font(.caption.weight(.heavy)).tracking(1)
-            Spacer()
-            if let info { MetricInfoButton(info).textCase(nil) }
-        }
     }
 }
 
@@ -118,14 +57,14 @@ struct DetailStatRow: View {
 
     private func tile(_ s: DetailStat) -> some View {
         VStack(spacing: 4) {
-            Text(s.value).font(.system(.title3, design: .rounded).weight(.bold)).monospacedDigit()
+            Text(s.value).font(Theme.number(22, .heavy)).monospacedDigit()
                 .foregroundStyle(s.color).lineLimit(1).minimumScaleFactor(0.6)
-            Text(s.label.uppercased()).font(.caption2.weight(.bold)).tracking(0.6).foregroundStyle(.secondary)
+            Text(s.label.uppercased()).font(.caption2.weight(.bold)).tracking(0.6).foregroundStyle(Theme.secondaryText)
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        .background(Theme.cardHigh, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -153,18 +92,18 @@ struct DetailContributor: View {
         return unit.isEmpty ? n : n + " " + unit
     }
 
-    private var diff: Double? {
+    var diff: Double? {
         guard let v = value, let u = usual else { return nil }
         return v - u
     }
 
-    private var color: Color {
+    var color: Color {
         if let colorOverride { return colorOverride }
         guard higherIsBetter != nil else { return .primary }
         return Theme.versusUsual(value, usual: usual, higherIsBetter: higherIsBetter)
     }
 
-    private var diffText: String {
+    var diffText: String {
         guard let d = diff else { return "" }
         if let format { return (d >= 0 ? "+" : "−") + format(abs(d)) }
         let n = String(format: "%+.\(decimals)f", d)
@@ -184,18 +123,29 @@ struct DetailContributor: View {
                 Text(name).font(.subheadline.weight(.semibold))
                 Spacer()
                 Text(value.map { f($0) } ?? "–")
-                    .font(.system(.title3, design: .rounded).weight(.bold)).monospacedDigit()
+                    .font(Theme.number(22, .heavy)).monospacedDigit()
                     .foregroundStyle(value == nil ? Color.secondary : color)
             }
             if usual != nil { DetailDeviationBar(deviation: deviation, color: color == .primary ? Theme.accent : color) }
             HStack {
-                Text(usual.map { usualLabel + " " + f($0) } ?? "No usual value yet")
+                Text(usual.map { usualLabel + " " + f($0) + (diffText.isEmpty ? "" : " · " + diffText) } ?? "No usual value yet")
                 Spacer()
-                Text(diffText).fontWeight(.semibold).foregroundStyle(color == .primary ? Color.secondary : color)
+                chip
             }
             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
         .padding(.vertical, 4)
+    }
+}
+
+extension DetailContributor {
+    /// The shared ▲/▼ vs-usual chip; values with their own colouring (skin temperature) show the coloured difference.
+    @ViewBuilder var chip: some View {
+        if colorOverride != nil || format != nil {
+            Text(diffText).fontWeight(.semibold).foregroundStyle(color == .primary ? Color.secondary : color)
+        } else if usual != nil {
+            UsualChip(value: value, usual: usual, higherIsBetter: higherIsBetter)
+        }
     }
 }
 
@@ -209,7 +159,7 @@ struct DetailDeviationBar: View {
             let half = g.size.width / 2
             let w = Swift.max(3, half * CGFloat(abs(deviation)))
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.08))
+                Capsule().fill(Theme.track)
                 Capsule().fill(color)
                     .frame(width: w)
                     .offset(x: deviation >= 0 ? half : half - w)
@@ -230,7 +180,7 @@ struct DetailProgressBar: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.08))
+                Capsule().fill(Theme.track)
                 Capsule().fill(LinearGradient(colors: [color.opacity(0.6), color], startPoint: .leading, endPoint: .trailing))
                     .frame(width: Swift.max(height, g.size.width * CGFloat(Swift.min(1, Swift.max(0, fraction)))))
                     .shadow(color: color.opacity(0.6), radius: 4)
@@ -376,8 +326,7 @@ extension View {
     /// Pure-black detail screen with dark cards.
     func detailScreenStyle() -> some View {
         self.listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color.black)
             .listSectionSpacing(14)
+            .screenBackground()
     }
 }

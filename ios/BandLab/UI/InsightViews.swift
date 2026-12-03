@@ -112,7 +112,7 @@ struct StageBreakdown: View {
                 Text("Restorative (deep + REM)").font(.subheadline.weight(.semibold))
                 Spacer()
                 VStack(alignment: .trailing, spacing: 1) {
-                    Text(String(format: "%.0f%%", r)).font(.system(.title3, design: .rounded).weight(.bold)).monospacedDigit()
+                    Text(String(format: "%.0f%%", r)).font(Theme.number(20, .bold)).monospacedDigit()
                         .foregroundStyle(Theme.versusUsual(r, usual: base, higherIsBetter: true))
                     if let base { Text(String(format: "usual %.0f%%", base)).font(.caption).foregroundStyle(.secondary) }
                 }
@@ -139,7 +139,7 @@ struct DetailStageLine: View {
                 Circle().fill(color).frame(width: 9, height: 9).shadow(color: color.opacity(0.8), radius: 3)
                 Text(SleepStages.name(stage)).font(.subheadline.weight(.semibold))
                 Spacer()
-                Text(minutes.map { durationText($0) } ?? "–").font(.system(.headline, design: .rounded)).monospacedDigit()
+                Text(minutes.map { durationText($0) } ?? "–").font(Theme.number(17, .bold)).monospacedDigit()
                 Text(share.map { String(format: "%.0f%%", $0) } ?? "")
                     .font(.subheadline).foregroundStyle(.secondary).monospacedDigit().frame(width: 44, alignment: .trailing)
             }

@@ -38,7 +38,7 @@ struct FitnessAgeView: View {
                 VStack(spacing: 6) {
                     let tint: Color = r.map { $0.age <= real ? Theme.green : Theme.yellow } ?? .secondary
                     Text(r.map { String(format: "%.0f", $0.age) } ?? "–")
-                        .font(.system(size: 88, weight: .heavy, design: .rounded)).monospacedDigit()
+                        .font(Theme.number(88, .heavy)).monospacedDigit()
                         .foregroundStyle(tint)
                         .shadow(color: tint.opacity(0.6), radius: 14)
                     Text(String(format: "fitness age · you're %.0f", real.rounded(.down))).foregroundStyle(.secondary)
@@ -59,7 +59,7 @@ struct FitnessAgeView: View {
                                color: r.rhrYears <= 0 ? Theme.green : Theme.yellow)
                     DetailLine(name: "HRV", value: String(format: "%+.1f years", r.hrvYears),
                                color: r.hrvYears <= 0 ? Theme.green : Theme.yellow)
-                } header: { DetailHeader("What makes it up", info: .fitnessAge) }
+                } header: { SectionHeader("What makes it up", info: .fitnessAge) }
             }
             if months.count >= 2 {
                 Section("By month (WHOOP history + band)") {
@@ -87,7 +87,7 @@ struct FitnessAgeView: View {
             }
             Section {
                 Text(FitnessAge.explanation).font(.subheadline)
-            } header: { DetailHeader("How it's worked out") }
+            } header: { SectionHeader("How it's worked out") }
             MetricInfoSection(.fitnessAge)
         }
         .detailScreenStyle()
