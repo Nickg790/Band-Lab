@@ -6,9 +6,14 @@ struct JournalView: View {
     @State private var feel = 6.0
     @State private var answers: [String: Bool] = [:]
     @State private var saved = false
+    @State private var drive = 0               // 0 = not answered, 1-5
 
     private var today: String {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: Date())
+    }
+
+    private var yesterday: String {
+        SexSession.dayString(Calendar.current.date(byAdding: .day, value: -1, to: Date())!)
     }
 
     var body: some View {
@@ -24,11 +29,23 @@ struct JournalView: View {
                                                      set: { answers[q.rawValue] = $0 }))
                             .tint(Theme.green)
                     }
-                } header: { SectionHeader("Yesterday") }
+                } header: { SectionHeader("Yesterday") } footer: {
+                    Text("“Sex yesterday?” is ticked for you when a session was recorded (More › Sex).")
+                }
+                .listRowBackground(Theme.card)
+                Section {
+                    Picker("Sex drive", selection: $drive) {
+                        Text("–").tag(0)
+                        ForEach(1...5, id: \.self) { Text("\($0)").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                } header: { SectionHeader("Sex drive this morning") } footer: {
+                    Text("1 = none, 5 = very high. Optional. After a week or so, More › Sex shows what goes with it.")
+                }
                 .listRowBackground(Theme.card)
                 Section {
                     Button {
-                        Store.shared.saveCheckIn(CheckIn(day: today, feel: Int(feel), answers: answers))
+                        Store.shared.saveCheckIn(CheckIn(day: today, feel: Int(feel), answers: answers, drive: drive > 0 ? drive : nil))
                         withAnimation(.snappy) { saved = true }
                     } label: {
                         Text(saved ? "Saved ✓" : "Save check-in")
@@ -46,10 +63,13 @@ struct JournalView: View {
             .navigationTitle("Check-in")
             .onAppear {
                 if let c = Store.shared.checkIns().last(where: { $0.day == today }) {
-                    feel = Double(c.feel); answers = c.answers; saved = true
+                    feel = Double(c.feel); answers = c.answers; drive = c.drive ?? 0; saved = true
+                } else if SexSession.shared.hadSession(on: yesterday) {
+                    answers[JournalQuestion.sex.rawValue] = true
                 }
             }
             .onChange(of: feel) { _, _ in saved = false }
+            .onChange(of: drive) { _, _ in saved = false }
         }
     }
 

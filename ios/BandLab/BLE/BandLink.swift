@@ -657,6 +657,7 @@ final class BandLink: NSObject, ObservableObject {
         rrWindow = Array((rrWindow + rr.filter { (300...2000).contains($0) }).suffix(61))
         let rmssd = Whoop5Experimental.rmssdMs(rrWindow)
         publish { self.liveHR = hr; if !rr.isEmpty { self.liveRR = rr }; self.liveRMSSD = rmssd ?? self.liveRMSSD }
+        SexSession.shared.onHR(hr)
         // The band's own history already holds every second while the data channel works, so live seconds are
         // only stored when that is not available (no bond yet, or the WHOOP token lock).
         if unix != lastLiveSaved && (!dataChannel || historyLocked) {

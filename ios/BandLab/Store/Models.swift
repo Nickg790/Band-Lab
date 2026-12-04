@@ -94,6 +94,7 @@ struct CheckIn: Codable, Equatable {
     var day: String                // yyyy-MM-dd of the morning
     var feel: Int                  // 1-10
     var answers: [String: Bool]    // question id -> yes/no, about the previous day
+    var drive: Int? = nil          // sex drive 1-5 this morning (optional)
 }
 
 /// One day from an imported WHOOP export (baselines + long-term trends).
@@ -120,7 +121,7 @@ struct WhoopDay: Codable, Equatable {
 }
 
 enum JournalQuestion: String, CaseIterable, Identifiable {
-    case alcohol, caffeineLate, hydrated, lateMeal, screensInBed, workout, stress, sick
+    case alcohol, caffeineLate, hydrated, lateMeal, screensInBed, workout, stress, sick, sex
     var id: String { rawValue }
     var text: String {
         switch self {
@@ -132,6 +133,21 @@ enum JournalQuestion: String, CaseIterable, Identifiable {
         case .workout: return "Trained hard?"
         case .stress: return "Stressful day?"
         case .sick: return "Feeling sick?"
+        case .sex: return "Sex yesterday?"
+        }
+    }
+    /// Short label for insight lists.
+    var short: String {
+        switch self {
+        case .alcohol: return "Alcohol"
+        case .caffeineLate: return "Late caffeine"
+        case .hydrated: return "Enough water"
+        case .lateMeal: return "Late meal"
+        case .screensInBed: return "Screens in bed"
+        case .workout: return "Hard training"
+        case .stress: return "Stressful day"
+        case .sick: return "Feeling sick"
+        case .sex: return "Sex"
         }
     }
 }

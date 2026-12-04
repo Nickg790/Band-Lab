@@ -16,6 +16,7 @@ struct BandLabApp: App {
         WidgetBridge.shared.start()
         CloudBackup.shared.start()
         BatteryWatch.shared.start()
+        _ = SexSession.shared      // created on the main thread before heart rate arrives
         WeeklyReportNotifier.refresh()
         Theme.applyBarAppearance()
     }

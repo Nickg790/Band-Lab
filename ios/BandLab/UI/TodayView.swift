@@ -111,6 +111,7 @@ struct TodayView: View {
                        note: Fitness.vo2(engine.nights).map { $0.category } ?? "tap for details")
         }
         .buttonStyle(.plain)
+        if offset == 0 { ForecastChip() }
         AlarmChip()
     }
 
