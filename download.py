@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.join(HERE, "vendor"))
 from whoop5.decode import decode_frame  # noqa: E402
 from whoop5.framing import FrameError, Reassembler, build_command  # noqa: E402
 
-ADDRESS = "F8:2C:EF:7B:46:AD"
+ADDRESS = os.environ.get("BAND_ADDRESS", "")
 TO_BAND = "fd4b0002-cce1-4033-93ce-002d5875f58a"
 NOTIFY = ["fd4b0003-cce1-4033-93ce-002d5875f58a", "fd4b0004-cce1-4033-93ce-002d5875f58a",
           "fd4b0005-cce1-4033-93ce-002d5875f58a"]

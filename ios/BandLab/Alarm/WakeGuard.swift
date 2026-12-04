@@ -326,7 +326,7 @@ final class WakeGuard: ObservableObject {
         let now = Date()
         let config = AlarmConfig.current
         if rehearsing && now > rehearsalDeadline { endRehearsal(outcome: "Timed out after 20 min"); return }
-        // SAFETY NET (3 Dec 2026: the band rang at 08:00 but the app never started waking you): whatever state the
+        // SAFETY NET (the app must never miss starting a morning): whatever state the
         // app is in, if an alarm that was armed has passed in the last 90 minutes and you haven't been confirmed up,
         // start waking you now.
         if !rehearsing, !isRinging, !watching, now.timeIntervalSince(lastNetCheck) >= 5 {
@@ -539,7 +539,7 @@ final class WakeGuard: ObservableObject {
         let windowStart = at.addingTimeInterval(-TimeInterval(config.smartWindowMin * 60))
         guard now >= windowStart, now < at, now.timeIntervalSince(lastSmartCheck) >= 60, !smartChecking else { return }
         // The band's own vibration (e.g. an extra alarm) looks like movement: ignore the 6 minutes after any band
-        // alarm, and an extra alarm that's about to ring. (3 Dec 2026: the 07:30 extra alarm triggered smart wake.)
+        // alarm, and an extra alarm that's about to ring.
         let extraFire = ExtraAlarm.stored?.fire ?? .distantPast
         if now.timeIntervalSince(lastBandRing) < 6 * 60 || abs(now.timeIntervalSince(extraFire)) < 6 * 60 { return }
         lastSmartCheck = now

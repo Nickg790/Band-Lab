@@ -7,7 +7,7 @@ import Whoop5Protocol
 /// Only checked while asleep and still (movement spoils optical beat timing). Windows of 64 beats; a window is
 /// irregular when the beat-to-beat variation is high (RMSSD / mean R-R > 0.10) AND more than 35 % of beats are > 15 %
 /// off their 9-beat median (scattered irregularity, not one artifact). Only runs of >= 3 consecutive irregular
-/// windows (several minutes) count. Tuned on this user's own data: 0 of 1,483 sleeping windows flagged (~26 h).
+/// windows (several minutes) count. Tuned to avoid false flags during normal sleep.
 /// Twin of lab/rhythm.py.
 enum Rhythm {
     static let beats = 64

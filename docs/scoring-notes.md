@@ -25,7 +25,7 @@ Source: `wearable5.0/re/score_formulas.py`, `re/SCORE_MODELS.md`, `python/whoop5
 - **Workout zones (ZR-1)**: % of heart-rate reserve, (HR − rest)/(maxHR − rest); edges 40/60/70/80/90. rest ≈ 58 (fit
   50–65 by grid search), maxHR from WHOOP.
 - **Sleep need** = baseline + debt + strain_need − nap_asleep.
-  - baseline ≈ previous night − ~284 ms/day (personal start ≈ 7.73 h).
+  - baseline ≈ previous night − ~284 ms/day.
   - debt = max(0, min(7,668,000, ⌊f·(need − asleep)⌋)) from last scored main sleep; f = 9/14 if REM > 6.8e6 ms else 1/2
     (rule not settled).
   - strain_need(s) = 25995.162137·s^0.728090984·e^(0.167421361·s) ms (reads high above s ≈ 13).

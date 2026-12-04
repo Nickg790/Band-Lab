@@ -1,8 +1,8 @@
 """Read the band's battery over standard Bluetooth services (works without the WHOOP bond)."""
-import asyncio, sys
+import asyncio, os, sys
 from bleak import BleakClient
 
-ADDR = sys.argv[1] if len(sys.argv) > 1 else "F8:2C:EF:7B:46:AD"
+ADDR = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BAND_ADDRESS", "")
 BATTERY_LEVEL = "00002a19-0000-1000-8000-00805f9b34fb"
 
 async def main():

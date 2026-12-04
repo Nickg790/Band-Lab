@@ -2,7 +2,7 @@ import Foundation
 import Whoop5Protocol
 
 /// Sleep position (from the band's gravity direction), restlessness (movement bursts) and the morning stand-up
-/// heart-rate test. Tested on the user's own nights in lab/phone_db.py before porting.
+/// heart-rate test. Prototyped in the PC lab before porting.
 
 // MARK: - Sleep position
 

@@ -200,10 +200,9 @@ final class Engine: ObservableObject {
             if let t = n.skinTempC, temps.count >= 3 { n.skinTempDev = t - temps.reduce(0, +) / Double(temps.count) }
             // illness early warning: skin temp, resting HR, breathing rate vs the previous 30 nights
             n.illnessSigns = Illness.check(n, prior: Array(prior))?.signs
-            // Recovery, fitted to 553 of your WHOOP days (PC lab, 4 Dec 2026; typical error vs WHOOP's own score
-            // 7 points, was 9): HRV vs your usual (by far the biggest part), sleep performance vs usual, resting HR
-            // and breathing rate vs usual. "Usual" = MEDIAN of your last 60 days, WHOOP history and band nights
-            // together — a median, so a sick week (resting HR 76–88 in mid November) doesn't skew it.
+            // Recovery, fitted to WHOOP recovery scores in the PC lab: HRV vs usual (by far the biggest part), sleep
+            // performance, resting HR and breathing rate vs usual. "Usual" = MEDIAN of the last 60 days (imported
+            // WHOOP history and band nights together), so a few sick days don't skew it.
             let recent = Array(whoop.suffix(60))
             func usual(_ band: [Double?], _ w: [Double?]) -> Double? {
                 let v = Array((w.compactMap { $0 } + band.compactMap { $0 }).suffix(60)).sorted()
@@ -226,7 +225,7 @@ final class Engine: ObservableObject {
         return out
     }
 
-    /// Sleep performance, fitted to 553 of your WHOOP nights (typical error 4.7 points): mostly hours asleep vs
+    /// Sleep performance, fitted to WHOOP sleep performance in the PC lab: mostly hours asleep vs
     /// need, plus sleep regularity. e.g. 68 % of need → 71, 85 % → 82, 100 % → 90.
     static func sleepPerformance(asleep: Double, need: Double, consistency: Double) -> Double {
         guard need > 0, asleep > 0 else { return 0 }
@@ -234,9 +233,9 @@ final class Engine: ObservableObject {
         return min(100, max(0, v))
     }
 
-    /// Your base sleep need from WHOOP (need minus sleep debt, median of your last 120 WHOOP nights).
+    /// Default base sleep need (WHOOP need minus sleep debt, typical value), unless set in Settings.
     static let baseNeedMin = 486.0
-    /// Your usual sleep regularity in WHOOP (median 68 %), used until the band has enough nights to measure it.
+    /// Typical sleep regularity, used until the band has enough nights to measure it.
     static let usualConsistency = 68.0
 
     static func strainNeedMin(_ s: Double) -> Double {
@@ -253,9 +252,9 @@ final class Engine: ObservableObject {
 
     /// Calories: resting energy for every minute of the cycle + heart-rate based activity energy (Keytel) when
     /// HR is clearly above resting. Calibrated against WHOOP's numbers in the PC lab later.
-    /// Calories for a stretch of the day, fitted to 548 of your days of WHOOP calories (PC lab, Dec 2026):
+    /// Calories for a stretch of the day, fitted to WHOOP calories in the PC lab:
     /// kcal = -705.8 × (hours/24) + 55.30 × hours + 0.4355 × hours × average HR + 119.09 × strain.
-    /// Typical error vs WHOOP's own number about 13 % per day; it gets refit as band data accumulates.
+    /// It gets refit as band data accumulates.
     static func calories(hours: Double, avgHR: Double?, strain: Double?) -> Double? {
         guard hours > 0, let avg = avgHR else { return nil }
         let v = -705.809 * (hours / 24) + 55.3045 * hours + 0.4355 * hours * avg + 119.0871 * (strain ?? 0)

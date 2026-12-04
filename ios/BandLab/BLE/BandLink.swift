@@ -229,9 +229,8 @@ final class BandLink: NSObject, ObservableObject {
     }
 
     // ONE ALARM ON THE BAND AT A TIME. The band keeps a single alarm: writing any alarm replaces the one it held,
-    // whatever slot number is used. (Seen 2 Dec 2026: an extra alarm set at 12:44:52 was wiped when the band
-    // reconnected at 12:45:03 and the app re-sent the wake-up alarm, so it never rang. Short tests worked only
-    // because no reconnect happened before they rang.) So the app keeps both alarms itself and always puts the
+    // whatever slot number is used (a reconnect that re-sent the wake-up alarm wiped a pending extra alarm). So the
+    // app keeps both alarms itself and always puts the
     // SOONEST one on the band; when it has rung, the next one goes straight back on.
 
     /// An extra alarm can go on the band first only if there's time to put the wake-up alarm back after it rings.
@@ -260,8 +259,7 @@ final class BandLink: NSObject, ObservableObject {
             return
         }
         // LOCK: from 10 minutes before the wake-up alarm until its morning is over (45 min after), nothing may re-arm
-        // or move it. (Bug 3 Dec 2026: a sync at 06:59:15 rolled the alarm over to "tomorrow 07:00", which replaced
-        // today's armed band alarm and cancelled today's iPhone backups 45 s before they were due.)
+        // or move it (a sync just before the alarm must not roll it over to tomorrow).
         // Exception: if the band doesn't hold it (an extra alarm was on the band and has just rung) and there's
         // still time, it goes straight back on.
         if let current = a.nextFire(after: Date().addingTimeInterval(-45 * 60)),
