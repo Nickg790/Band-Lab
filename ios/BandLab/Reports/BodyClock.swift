@@ -176,7 +176,7 @@ final class BodyClock: ObservableObject {
             midpoint: BodyClockMath.mean(mids),
             wake: wake,
             wakeIsAlarm: alarm.enabled,
-            sleepNeedMin: BodyClockMath.mean(needs) ?? 465,
+            sleepNeedMin: BodyClockMath.mean(needs) ?? Engine.baseNeedMin,
             weekdayMid: weekdayMids.count >= 2 ? BodyClockMath.mean(weekdayMids) : nil,
             weekendMid: weekendMids.count >= 2 ? BodyClockMath.mean(weekendMids) : nil)
     }

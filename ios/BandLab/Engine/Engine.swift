@@ -30,7 +30,15 @@ final class Engine: ObservableObject {
     func reloadWhoop() { whoopDays = Store.shared.whoopDays() }
 
     /// Recompute nights from the last `days` of raw data (default: since the day before the newest saved night).
+    /// Bump when the scoring formulas change: every stored night is rescored once.
+    static let scoreVersion = 2
+
     func recompute(days: Int? = nil) {
+        var days = days
+        if UserDefaults.standard.integer(forKey: "scoreVersion") < Self.scoreVersion {
+            days = 60
+            UserDefaults.standard.set(Self.scoreVersion, forKey: "scoreVersion")
+        }
         work.async {
             DispatchQueue.main.async { self.busy = true }
             let now = Int(Date().timeIntervalSince1970)
@@ -181,27 +189,35 @@ final class Engine: ObservableObject {
             if n.isNap == true { out.append(n); continue }      // naps aren't scored as a night
             let prior = history.suffix(60)
             // sleep need: baseline + half of last night's shortfall (capped) + strain need
-            let baseline = UserDefaults.standard.double(forKey: "sleepBaselineMin").nonZero ?? 465
+            let baseline = UserDefaults.standard.double(forKey: "sleepBaselineMin").nonZero ?? Self.baseNeedMin
             let last = history.last
             let debt = last.map { min(128, max(0, 0.5 * ($0.sleepNeedMin - $0.asleepMin))) } ?? 0
             let strainNeed = last?.dayStrain.map { Self.strainNeedMin($0) } ?? 0
             n.sleepNeedMin = baseline + debt + strainNeed
-            n.sleepPerformance = Self.sleepPerformance(asleep: n.asleepMin, need: n.sleepNeedMin, consistency: 80)
+            n.sleepPerformance = Self.sleepPerformance(asleep: n.asleepMin, need: n.sleepNeedMin, consistency: Self.usualConsistency)
             // skin temp deviation vs the previous 30 nights
             let temps = prior.suffix(30).compactMap(\.skinTempC)
             if let t = n.skinTempC, temps.count >= 3 { n.skinTempDev = t - temps.reduce(0, +) / Double(temps.count) }
             // illness early warning: skin temp, resting HR, breathing rate vs the previous 30 nights
             n.illnessSigns = Illness.check(n, prior: Array(prior))?.signs
-            // recovery: HRV vs personal baseline, sleep vs own average, resting HR vs own average
-            let hrvs = prior.suffix(30).compactMap(\.hrv) + (prior.count < 14 ? whoop.suffix(30).compactMap(\.hrv) : [])
-            let rhrs = prior.suffix(30).compactMap(\.rhr) + (prior.count < 14 ? whoop.suffix(30).compactMap(\.rhr) : [])
-            let sps = prior.suffix(30).map(\.sleepPerformance)
-            if let hrv = n.hrv, let rhr = n.rhr, hrvs.count >= 3 {
-                let base = exp(hrvs.map { log($0) }.reduce(0, +) / Double(hrvs.count))
-                let rhrBase = rhrs.isEmpty ? rhr : rhrs.reduce(0, +) / Double(rhrs.count)
-                let spBase = sps.isEmpty ? n.sleepPerformance : sps.reduce(0, +) / Double(sps.count)
-                let z = 0.35 + 2.45494 * log(hrv / base) + 0.20044 * (n.sleepPerformance - spBase) / 10
-                    - 0.11481 * (rhr - rhrBase)
+            // Recovery, fitted to 553 of your WHOOP days (PC lab, 4 Dec 2026; typical error vs WHOOP's own score
+            // 7 points, was 9): HRV vs your usual (by far the biggest part), sleep performance vs usual, resting HR
+            // and breathing rate vs usual. "Usual" = MEDIAN of your last 60 days, WHOOP history and band nights
+            // together — a median, so a sick week (resting HR 76–88 in mid November) doesn't skew it.
+            let recent = Array(whoop.suffix(60))
+            func usual(_ band: [Double?], _ w: [Double?]) -> Double? {
+                let v = Array((w.compactMap { $0 } + band.compactMap { $0 }).suffix(60)).sorted()
+                return v.count >= 3 ? v[v.count / 2] : nil
+            }
+            let hb = usual(prior.map(\.hrv), recent.map(\.hrv))
+            let rb = usual(prior.map(\.rhr), recent.map(\.rhr))
+            let pb = usual(prior.map { $0.sleepPerformance > 0 ? $0.sleepPerformance : nil }, recent.map(\.sleepPerformance))
+            let qb = usual(prior.map(\.respRate), recent.map(\.respRate))
+            if let hrv = n.hrv, hrv > 0, let base = hb, base > 0 {
+                var z = 0.6019 + 3.9367 * log(hrv / base)
+                if let rhr = n.rhr, let rb { z += -0.0090 * (rhr - rb) }
+                if let pb { z += 0.3339 * (n.sleepPerformance - pb) / 10 }
+                if let q = n.respRate, let qb { z += 0.0347 * (q - qb) }
                 n.recovery = 100 / (1 + exp(-z))
             }
             history.append(n)
@@ -210,11 +226,18 @@ final class Engine: ObservableObject {
         return out
     }
 
+    /// Sleep performance, fitted to 553 of your WHOOP nights (typical error 4.7 points): mostly hours asleep vs
+    /// need, plus sleep regularity. e.g. 68 % of need → 71, 85 % → 82, 100 % → 90.
     static func sleepPerformance(asleep: Double, need: Double, consistency: Double) -> Double {
         guard need > 0, asleep > 0 else { return 0 }
-        let v = 94.81929 - 4.67893 * pow(asleep / need, -2.88390) + 0.23588 * (consistency - 80)
+        let v = 269.1977 - 176.3049 * pow(asleep / need, -0.26) + 0.2096 * (consistency - 80)
         return min(100, max(0, v))
     }
+
+    /// Your base sleep need from WHOOP (need minus sleep debt, median of your last 120 WHOOP nights).
+    static let baseNeedMin = 486.0
+    /// Your usual sleep regularity in WHOOP (median 68 %), used until the band has enough nights to measure it.
+    static let usualConsistency = 68.0
 
     static func strainNeedMin(_ s: Double) -> Double {
         25995.162137 * pow(s, 0.728090984) * exp(0.167421361 * s) / 60_000

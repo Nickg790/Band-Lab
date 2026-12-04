@@ -297,7 +297,7 @@ private struct DetailSleepNeedView: View {
         let n = night
         // Same parts as Engine.score: base need (learned, default 7h 45m) + half of the previous night's shortfall
         // (capped) + extra for the previous day's strain. The strain part is what's left after the other two.
-        let base = UserDefaults.standard.double(forKey: "sleepBaselineMin").nonZeroValue ?? 465
+        let base = UserDefaults.standard.double(forKey: "sleepBaselineMin").nonZeroValue ?? Engine.baseNeedMin
         let debt = debtMin
         let strain = max(0, n.sleepNeedMin - base - debt)
         let frac = n.sleepNeedMin > 0 ? n.asleepMin / n.sleepNeedMin : 0
