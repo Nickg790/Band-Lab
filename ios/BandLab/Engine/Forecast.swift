@@ -80,8 +80,9 @@ enum Forecast {
         let d0 = deviation(s, i)
         guard d0.rhr != nil || d0.hrv != nil else { return nil }
         let d2 = deviation(s, i - 2)
-        let x = [d0.rhr ?? 0, d0.hrv ?? 0, d0.skin ?? 0, d0.resp ?? 0,
-                 (d0.rhr ?? 0) - (d2.rhr ?? 0), (d0.hrv ?? 0) - (d2.hrv ?? 0)]
+        let r0: Double = d0.rhr ?? 0, h0: Double = d0.hrv ?? 0
+        let r2: Double = d2.rhr ?? 0, h2: Double = d2.hrv ?? 0
+        let x: [Double] = [r0, h0, d0.skin ?? 0, d0.resp ?? 0, r0 - r2, h0 - h2]
         var z = w[0]
         for j in 0..<6 { z += w[j + 1] * (x[j] - mu[j]) / sd[j] }
         let p = 1 / (1 + exp(-z))
@@ -124,8 +125,9 @@ enum Forecast {
             if a { yes.append((log(h), r)) } else { no.append((log(h), r)) }
         }
         if yes.count >= 4, no.count >= 6 {
-            let dh = yes.map(\.0).reduce(0, +) / Double(yes.count) - no.map(\.0).reduce(0, +) / Double(no.count)
-            let dr = yes.map(\.1).reduce(0, +) / Double(yes.count) - no.map(\.1).reduce(0, +) / Double(no.count)
+            func mean(_ v: [Double]) -> Double { v.reduce(0, +) / Double(max(1, v.count)) }
+            let dh: Double = mean(yes.map { $0.0 }) - mean(no.map { $0.0 })
+            let dr: Double = mean(yes.map { $0.1 }) - mean(no.map { $0.1 })
             return (min(0.05, dh), max(-1, dr), true)
         }
         return (log(0.85), 3, false)
@@ -138,7 +140,8 @@ enum Forecast {
     /// Recovery the morning after a planned night. `trendDays` = how far ahead (the recent HRV trend fades).
     static func recovery(_ p: Plan, usual u: Usual, debtMin: Double, trendDays: Int = 1,
                          alcohol a: (logHRV: Double, rhr: Double, personal: Bool)) -> Outcome {
-        let base = UserDefaults.standard.double(forKey: "sleepBaselineMin").nonZero ?? Engine.baseNeedMin
+        let stored = UserDefaults.standard.double(forKey: "sleepBaselineMin")
+        let base = stored > 0 ? stored : Engine.baseNeedMin
         let need = base + debtMin + Engine.strainNeedMin(max(0, p.strain))
         let consistency = max(30, Engine.usualConsistency - 10 * max(0, p.bedLateHours))
         let perf = Engine.sleepPerformance(asleep: p.sleepHours * 60, need: need, consistency: consistency)
