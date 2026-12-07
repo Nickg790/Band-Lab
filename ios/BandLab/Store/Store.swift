@@ -216,6 +216,10 @@ final class Store {
         queue.sync { run("INSERT OR REPLACE INTO nights VALUES (?,?)", [n.onset, json]) }
     }
 
+    func deleteNight(onset: Int) {
+        queue.sync { run("DELETE FROM nights WHERE onset = ?", [onset]) }
+    }
+
     func nights(limit: Int = 400) -> [Night] {
         let json: [String] = queue.sync {
             rows("SELECT json FROM nights ORDER BY onset DESC LIMIT ?", [limit]) { Store.text($0, 0) }

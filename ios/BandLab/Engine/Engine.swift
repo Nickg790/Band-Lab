@@ -31,7 +31,7 @@ final class Engine: ObservableObject {
 
     /// Recompute nights from the last `days` of raw data (default: since the day before the newest saved night).
     /// Bump when the scoring formulas change: every stored night is rescored once.
-    static let scoreVersion = 2
+    static let scoreVersion = 3
 
     func recompute(days: Int? = nil) {
         var days = days
@@ -47,6 +47,9 @@ final class Engine: ObservableObject {
             let records = Self.load(from: from - 3600, to: now)
             var computed = self.computeNights(records)
             let previous = Store.shared.nights().filter { $0.onset < from - 3600 && $0.isNap != true }
+            // The first raw second actually on the phone (older raw data is pruned), plus a 10-minute margin.
+            let firstRaw = records.first.map { Int($0.0.unix) + 600 } ?? from
+            computed = Self.replaceOverlapping(computed, loadedFrom: max(from - 3600, firstRaw))
             computed = self.score(computed, previous: previous)
             computed.forEach(Store.shared.saveNight)
             Store.shared.prune(keepDays: Settings.rawRetentionDays)
@@ -59,6 +62,22 @@ final class Engine: ObservableObject {
                 self.busy = false
             }
         }
+    }
+
+    /// A night is stored under its onset, so when a re-run finds a different onset for the same sleep (data that
+    /// arrived later, a wake-up split differently) the old copy would stay next to the new one and both would count.
+    /// The new one wins when its raw data was fully loaded; a stored night that began before the loaded data is kept
+    /// instead (the re-run only saw part of it).
+    static func replaceOverlapping(_ computed: [Night], loadedFrom lo: Int) -> [Night] {
+        let stored = Store.shared.nights().filter { $0.wake >= lo }
+        var keep: [Night] = []
+        for n in computed {
+            let clash = stored.filter { $0.onset != n.onset && $0.onset < n.wake && n.onset < $0.wake }
+            if clash.contains(where: { $0.onset < lo }) { continue }
+            clash.forEach { Store.shared.deleteNight(onset: $0.onset) }
+            keep.append(n)
+        }
+        return keep
     }
 
     // MARK: raw -> nights
@@ -81,12 +100,19 @@ final class Engine: ObservableObject {
                 groups.append([p])
             }
         }
-        // A nap = under 3 h in bed starting between 09:00 and 20:00. It never starts a new day: the day runs from
-        // one main sleep to the next, so strain keeps building until you actually go to sleep.
+        // A nap = under 3 h in bed that either starts between 09:00 and 20:00, or ends within 6 h of a longer
+        // (3 h+) sleep starting (an evening nap before a late bedtime). It never starts a new day: the day runs
+        // from one main sleep to the next, so strain keeps building until you actually go to sleep.
+        func inBed(_ g: [Whoop5Experimental.SleepPeriod]) -> Int { g.reduce(0) { $0 + $1.durationS } }
         func isNap(_ g: [Whoop5Experimental.SleepPeriod]) -> Bool {
-            let inBed = g.reduce(0) { $0 + $1.durationS }
+            guard inBed(g) < 3 * 3600 else { return false }
             let hour = Calendar.current.component(.hour, from: Date(timeIntervalSince1970: TimeInterval(g[0].onsetUnix)))
-            return inBed < 3 * 3600 && (9..<20).contains(hour)
+            if (9..<20).contains(hour) { return true }
+            let end = Int(g.last!.offsetUnix)
+            return groups.contains { o in
+                let start = Int(o[0].onsetUnix)
+                return inBed(o) >= 3 * 3600 && start > end && start - end < 6 * 3600
+            }
         }
         let times = records.map { Int($0.0.unix) }
         func slice(_ lo: Int, _ hi: Int) -> ArraySlice<(RecordHeader, R18)> {

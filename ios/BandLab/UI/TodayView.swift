@@ -123,6 +123,7 @@ struct TodayView: View {
         nightly("moon.zzz", "Deep sleep (estimate)", n.deepMin, "min", .deepMin, n, better: true)
         nightly("sparkles", "REM sleep (estimate)", n.remMin, "min", .remMin, n, better: true)
         nightly("bed.double", "Sleep efficiency", n.efficiency, "%", .efficiency, n, better: true)
+        NapsCard(night: n)
     }
 
     private var dayPicker: some View {
