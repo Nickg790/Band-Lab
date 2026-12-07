@@ -27,6 +27,7 @@ struct TodayView: View {
                     AlertsStack()
                     dayPicker
                     heroRings
+                    if offset == 0 { SleepImpactCard() }
                     if let n = night {
                         coaching(n)
                     }
