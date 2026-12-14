@@ -125,11 +125,13 @@ public struct CommandResponse: Equatable {
 /// GET_DATA_RANGE (34) final 65-byte body. Page cursors, not timestamps, describe the backlog.
 public struct DataRange: Equatable {
     public let readPage: UInt32, writePage: UInt32, trimPage: UInt32, totalPages: UInt32
+    public let writeWrap: UInt32
     public let newestClock: UInt32
 
     init?(body: [UInt8]) {
         guard body.count >= 65 else { return nil }
         readPage = body.u32(5); writePage = body.u32(9); trimPage = body.u32(13); totalPages = body.u32(21)
+        writeWrap = body.u32(17)
         newestClock = body.u32(57)
     }
 

@@ -102,6 +102,12 @@ final class BandLink: NSObject, ObservableObject {
                                       set { UserDefaults.standard.set(newValue, forKey: "preparedKey") } }
     /// Band clock minus phone clock, in seconds (band time = phone time + offset).
     private(set) var clockOffset = 0
+    @Published private(set) var clockOffsetShown: Int?
+    /// Reading stored data off the band again (More › Missing nights).
+    @Published private(set) var rereading = false
+    @Published private(set) var rereadNote = ""
+    private var reread: Reread?
+    private var lastRange: DataRange?              // from the sync in progress
     private var lastTickPost = Date.distantPast
     private var armedKey: String { get { UserDefaults.standard.string(forKey: "armedKey") ?? "" }
                                    set { UserDefaults.standard.set(newValue, forKey: "armedKey") } }
@@ -409,6 +415,8 @@ final class BandLink: NSObject, ObservableObject {
         case Cmd.getClock.rawValue where c.result == 1 && c.body.count >= 5:
             let band = Int(UInt32(c.body[1]) | UInt32(c.body[2]) << 8 | UInt32(c.body[3]) << 16 | UInt32(c.body[4]) << 24)
             clockOffset = band - Int(Date().timeIntervalSince1970)
+            let off = clockOffset
+            publish { self.clockOffsetShown = off }
             note("band clock offset \(clockOffset) s")
         default:
             break
@@ -529,17 +537,110 @@ final class BandLink: NSObject, ObservableObject {
         savedBandID = p.identifier
     }
 
+    // MARK: reading stored data again
+
+    /// The band keeps ~3 weeks in a ring and serves it from its sync position. Acknowledging an OLDER page during a
+    /// transfer moves that position back (method and limits: download.py backfill), and normal acknowledging then
+    /// walks it forward to the newest page again. Nothing is erased; if the link drops, the next sync carries on.
+    private struct Reread {
+        var days: Int
+        var moved = false            // the sync position has been moved back
+        var settling = false         // chunks sent before the move may still arrive: save, don't acknowledge
+        var startPage = 0, jump = 0, total = 0      // jump = pages the position was moved back
+        var tries = 0
+        var seconds = 0, first = Int.max, last = 0
+    }
+    private static let pagesPerDay = 245 * 24
+
+    func rereadFromBand(days: Int) {
+        q.async {
+            guard self.dataChannel, self.reread == nil else { return }
+            self.reread = Reread(days: max(1, min(7, days)))
+            self.publish { self.rereading = true; self.rereadNote = "" }
+            self.note("re-read: asked for the last \(days) day(s)")
+            self.startSync(force: true)      // if a sync is already running, its next chunk starts the re-read
+        }
+    }
+
+    func stopReread() { q.async { self.endReread("Stopped. What was read so far is saved.") } }
+
+    private func endReread(_ text: String) {
+        guard let r = reread else { return }
+        reread = nil
+        var t = text
+        if r.seconds > 0 {
+            let f = { (u: Int) in Self.dayTime.string(from: Date(timeIntervalSince1970: TimeInterval(u))) }
+            t += String(format: " Read %.1f h of data, %@ to %@.", Double(r.seconds) / 3600, f(r.first), f(r.last))
+        }
+        note("re-read: \(t)")
+        publish {
+            self.rereading = false
+            self.rereadNote = t
+            if r.seconds > 0 { Engine.shared.recompute(days: r.days + 1) }
+        }
+    }
+
+    /// What to answer a finished chunk with: its own token (normal), an older position (starts the re-read), or
+    /// nothing (a leftover chunk from before the move; acknowledging it would jump forward again).
+    private func answer(to token: [UInt8]) -> [UInt8]? {
+        guard var r = reread, token.count == 8 else { return token }
+        let page = Int(token[0]) | Int(token[1]) << 8 | Int(token[2]) << 16 | Int(token[3]) << 24
+        if !r.moved {
+            guard let range = lastRange, let behind = range.pagesBehind else { return token }
+            let total = Int(range.totalPages), span = r.days * Self.pagesPerDay
+            guard span < total - 3000 else { endReread("That's further back than the band keeps."); return token }
+            r.moved = true
+            if Int(behind) >= span {                 // the normal sync already starts that far back
+                reread = r
+                return token
+            }
+            var start = Int(range.writePage) - span, wrap = Int(range.writeWrap)
+            if start < 0 {
+                guard wrap > 0 else { endReread("The band doesn't have data that far back."); return token }
+                start += total; wrap -= 1
+            }
+            r.startPage = start; r.jump = span - Int(behind); r.total = total; r.settling = true
+            reread = r
+            note("re-read: moving from page \(range.trimPage) back to \(start)")
+            return [start, wrap].flatMap { (v: Int) -> [UInt8] in (0..<4).map { UInt8((v >> ($0 * 8)) & 0xFF) } }
+        }
+        if r.settling {
+            let ahead = (page - r.startPage + r.total) % r.total
+            if ahead > r.jump / 2 { return nil }
+            r.settling = false
+            reread = r
+        }
+        return token
+    }
+
+    /// The band says the transfer is complete.
+    private func historyComplete() {
+        finishSync(complete: true)
+        guard var r = reread else { return }
+        if r.moved && !r.settling { endReread("Done."); return }
+        // Either there was no chunk to answer yet (nothing new since the last sync), or the old transfer ended right
+        // after the move. Ask again.
+        r.tries += 1
+        guard r.tries <= 5 else { endReread("The band didn't start sending older data. Try again in a few minutes."); return }
+        let wait: Double = r.settling ? 2 : 60
+        r.settling = false
+        reread = r
+        publish { self.syncNote = wait > 5 ? "Waiting a minute for the band…" : "Starting…" }
+        q.asyncAfter(deadline: .now() + wait) { if self.reread != nil { self.startSync(force: true) } }
+    }
+
     // MARK: sync
 
     private func startSync(force: Bool = false) {
         guard dataChannel, !syncing else { return }
-        let interval: TimeInterval = WakeGuard.shared.ringing ? 20 : (liveWanted || WakeGuard.shared.active) ? 60 : 15 * 60   // every minute while Live is open or waking you
+        let interval: TimeInterval = reread != nil ? 20 : WakeGuard.shared.ringing ? 20 : (liveWanted || WakeGuard.shared.active) ? 60 : 15 * 60   // every minute while Live is open or waking you
         if !force && Date().timeIntervalSince(lastSyncAttempt) < interval { return }
         syncing = true
         syncStarted = Date()
         lastSyncAttempt = Date()
         lastHistoryFrame = Date()
         recordsThisSync = 0
+        lastRange = nil
         pending.removeAll()
         setStatus(.syncing)
         publish { self.syncNote = "Asking the band for new data…" }
@@ -558,6 +659,7 @@ final class BandLink: NSObject, ObservableObject {
             UserDefaults.standard.set(true, forKey: "historyLocked")
             send(.abortHistory)
             note("history: nothing received, treating as locked")
+            endReread("The band sent no stored data.")
             return
         }
         let now = Date()
@@ -588,7 +690,7 @@ final class BandLink: NSObject, ObservableObject {
                 // Nothing came back. Right after a good sync that just means "nothing new yet" — only call it the
                 // WHOOP data lock when there hasn't been a successful sync for a while.
                 let recent = (lastSync.map { Date().timeIntervalSince($0) < 15 * 60 } ?? false)
-                finishSync(complete: recent)
+                if recent && reread != nil { historyComplete() } else { finishSync(complete: recent) }
             }
             else if idle > 30 { finishSync(complete: true) }   // link went quiet: keep what we have, retry later
         } else {
@@ -600,6 +702,11 @@ final class BandLink: NSObject, ObservableObject {
         guard let packet = try? Whoop5Decoder.decode(raw) else { return }
         switch packet {
         case let .record(h, _):
+            if reread?.moved == true, h.layout == 18 {
+                reread?.seconds += 1
+                reread?.first = min(reread?.first ?? Int.max, Int(h.unix))
+                reread?.last = max(reread?.last ?? 0, Int(h.unix))
+            }
             pending.append((h.layout, h.unix, h.subsec, raw))
             recordsThisSync += 1
             lastHistoryFrame = Date()
@@ -607,7 +714,7 @@ final class BandLink: NSObject, ObservableObject {
             if m.type == 2, let token = m.endToken {
                 Store.shared.saveRecords(pending)          // commit first …
                 pending.removeAll()
-                if let ack = Whoop5Framing.historyAck(endToken: token, sequence: seq &+ 1), let band, let toBand {
+                if let reply = answer(to: token), let ack = Whoop5Framing.historyAck(endToken: reply, sequence: seq &+ 1), let band, let toBand {
                     seq = seq &+ 1
                     band.writeValue(Data(ack), for: toBand, type: .withResponse)   // … then acknowledge
                 }
@@ -617,7 +724,7 @@ final class BandLink: NSObject, ObservableObject {
                     publish { self.syncNote = "Downloading… up to \(Self.dayTime.string(from: d))" }
                 }
             } else if m.type == 3 {
-                finishSync(complete: true)
+                historyComplete()
             }
         case let .realtimeHR(r):
             onLive(hr: Int(r.heartRate), rr: r.rrMs, unix: Int(r.unix), source: "band")
@@ -641,6 +748,7 @@ final class BandLink: NSObject, ObservableObject {
             if let b = e.battery { publish { self.battery = Int(b.socPercent.rounded()) } }
         case let .commandResponse(c):
             if [66, 67, 68, 69, 79, 122, 147].contains(c.command) { alarmReply(c) }
+            if let r = c.dataRange { lastRange = r }
             if let r = c.dataRange, let behind = r.pagesBehind {
                 let hours = Double(behind) / 245
                 publish { self.syncNote = String(format: "%.1f h of new data on the band", hours) }

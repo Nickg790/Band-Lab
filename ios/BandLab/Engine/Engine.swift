@@ -89,6 +89,28 @@ final class Engine: ObservableObject {
         }
     }
 
+    struct StoredDay: Identifiable {
+        var id: Date { start }
+        let start: Date
+        let hours: Double
+        let sleepHours: Double
+    }
+
+    /// How much band data is saved for each of the last `n` calendar days, newest first (slow: call off the main thread).
+    static func storedDays(_ n: Int) -> [StoredDay] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        return (0..<n).compactMap { back -> StoredDay? in
+            guard let a = cal.date(byAdding: .day, value: -back, to: today),
+                  let b = cal.date(byAdding: .day, value: 1, to: a) else { return nil }
+            return autoreleasepool {
+                let rows = load(from: Int(a.timeIntervalSince1970), to: Int(b.timeIntervalSince1970) - 1)
+                let asleep = rows.filter { $0.1.bandState == "SLEEP" }.count
+                return StoredDay(start: a, hours: Double(rows.count) / 3600, sleepHours: Double(asleep) / 3600)
+            }
+        }
+    }
+
     private func computeNights(_ records: [(RecordHeader, R18)]) -> [Night] {
         guard !records.isEmpty else { return [] }
         let periods = Whoop5Experimental.sleepPeriods(records)

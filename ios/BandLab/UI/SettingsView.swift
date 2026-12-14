@@ -27,6 +27,7 @@ struct SettingsView: View {
                     NavigationLink("Forecast") { ForecastView() }
                     NavigationLink("Sex") { SexView() }
                     NavigationLink("Backup") { BackupView() }
+                    NavigationLink("Missing nights") { MissingNightsView() }
                     NavigationLink("Pair a band") { PairingHelp() }
                     NavigationLink("Connection log") { LogView() }
                 }
