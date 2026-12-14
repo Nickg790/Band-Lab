@@ -19,6 +19,34 @@ struct TodayView: View {
         return live != nil || Date().timeIntervalSince(n.date) < 20 * 3600
     }
 
+    /// The newest night ended more than a day ago (band dead, off the wrist or not synced): its numbers are still
+    /// shown, but not as today's, and no advice for today is built on them.
+    private var isStale: Bool {
+        guard offset == 0, let n = night else { return false }
+        return Date().timeIntervalSince(n.date) >= 24 * 3600
+    }
+
+    private var dayLabel: String {
+        if offset > 0 { return "PAST DAY" }
+        guard isStale, let n = night else { return "TODAY" }
+        let cal = Calendar.current
+        let days = max(1, cal.dateComponents([.day], from: cal.startOfDay(for: n.date), to: cal.startOfDay(for: Date())).day ?? 1)
+        return "LAST RECORDED NIGHT · \(days) DAY\(days == 1 ? "" : "S") AGO"
+    }
+
+    private var staleCard: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "moon.zzz").foregroundStyle(Theme.yellow)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("No newer night yet").font(.subheadline.weight(.bold))
+                Text("Sleep and recovery below are from this older night. Wear the band charged tonight; a new night appears after the morning sync.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .cardStyle(tint: Theme.yellow)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -86,9 +114,9 @@ struct TodayView: View {
 
     /// Coaching line, the extra insight cards and today's strain target.
     @ViewBuilder private func coaching(_ n: Night) -> some View {
-        InsightCard(night: n)
+        if isStale { staleCard } else { InsightCard(night: n) }
         InsightsStack(night: n)
-        if let target = StrainScale.target(recovery: n.recovery), offset == 0 {
+        if let target = StrainScale.target(recovery: n.recovery), offset == 0, !isStale {
             SectionHeader("Strain target", info: .strain)
             StrainTargetBar(strain: live?.strain ?? 0, target: target)
         }
@@ -101,7 +129,7 @@ struct TodayView: View {
             StressCard(day: tracker.today)
         }
         sleepSection(n)
-        SectionHeader(inProgress ? "Your day so far" : "Your day", info: .calories)
+        SectionHeader(isStale && live != nil ? "Last 24 hours" : inProgress ? "Your day so far" : "Your day", info: .calories)
         // Every "usual" here is your daily average over the last 30 days (Baselines), band nights
         // first and imported WHOOP days to fill the gaps.
         dailyTotals(n)
@@ -112,7 +140,7 @@ struct TodayView: View {
                        note: Fitness.vo2(engine.nights).map { $0.category } ?? "tap for details")
         }
         .buttonStyle(.plain)
-        if offset == 0 { ForecastChip() }
+        if offset == 0 && !isStale { ForecastChip() }
         AlarmChip()
     }
 
@@ -133,7 +161,7 @@ struct TodayView: View {
                 .disabled(offset >= engine.nights.count - 1)
             Spacer()
             VStack(spacing: 1) {
-                Text(offset == 0 ? "TODAY" : "PAST DAY")
+                Text(dayLabel)
                     .font(.caption2.weight(.heavy)).tracking(1.4).foregroundStyle(Theme.secondaryText)
                 Text(night.map { $0.date.formatted(.dateTime.weekday(.wide).month().day()) } ?? "–")
                     .font(.subheadline.weight(.bold))
