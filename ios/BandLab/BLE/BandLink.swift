@@ -702,10 +702,11 @@ final class BandLink: NSObject, ObservableObject {
         guard let packet = try? Whoop5Decoder.decode(raw) else { return }
         switch packet {
         case let .record(h, _):
-            if reread?.moved == true, h.layout == 18 {
-                reread?.seconds += 1
-                reread?.first = min(reread?.first ?? Int.max, Int(h.unix))
-                reread?.last = max(reread?.last ?? 0, Int(h.unix))
+            if var r = reread, r.moved, h.layout == 18 {
+                r.seconds += 1
+                r.first = min(r.first, Int(h.unix))
+                r.last = max(r.last, Int(h.unix))
+                reread = r
             }
             pending.append((h.layout, h.unix, h.subsec, raw))
             recordsThisSync += 1
