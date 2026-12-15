@@ -64,7 +64,7 @@ final class BandLink: NSObject, ObservableObject {
     private enum Cmd: UInt8 {
         case toggleRealtimeHR = 3, abortHistory = 20, sendHistory = 22, historyResult = 23, getDataRange = 34,
              setAlarm = 66, getAlarm = 67, runAlarm = 68, disableAlarm = 69, runHaptics = 79, stopHaptics = 122,
-             getHello = 145, getClock = 147
+             getHello = 145, getClock = 147, setClock = 10
     }
 
     private let q = DispatchQueue(label: "bandlab.ble")
@@ -103,11 +103,14 @@ final class BandLink: NSObject, ObservableObject {
     /// Band clock minus phone clock, in seconds (band time = phone time + offset).
     private(set) var clockOffset = 0
     @Published private(set) var clockOffsetShown: Int?
+    @Published private(set) var clockNote = ""
     /// Reading stored data off the band again (More › Missing nights).
     @Published private(set) var rereading = false
     @Published private(set) var rereadNote = ""
     private var reread: Reread?
     private var lastRange: DataRange?              // from the sync in progress
+    private var clockReplied = false
+    private var lastClockSet: Date?
     private var lastTickPost = Date.distantPast
     private var armedKey: String { get { UserDefaults.standard.string(forKey: "armedKey") ?? "" }
                                    set { UserDefaults.standard.set(newValue, forKey: "armedKey") } }
@@ -415,9 +418,19 @@ final class BandLink: NSObject, ObservableObject {
         case Cmd.getClock.rawValue where c.result == 1 && c.body.count >= 5:
             let band = Int(UInt32(c.body[1]) | UInt32(c.body[2]) << 8 | UInt32(c.body[3]) << 16 | UInt32(c.body[4]) << 24)
             clockOffset = band - Int(Date().timeIntervalSince1970)
+            clockReplied = true
             let off = clockOffset
             publish { self.clockOffsetShown = off }
             note("band clock offset \(clockOffset) s")
+            // A set is applied when the band gets to it (up to ~4 s late), so a read-back just after one may be a few s off.
+            let justSet = lastClockSet.map { Date().timeIntervalSince($0) < 60 } ?? false
+            if abs(off) > (justSet ? 10 : 2) { setBandClock(reason: "it was \(off) s off") }
+            else if let at = lastClockSet, Date().timeIntervalSince(at) < 30 { note("band clock set ✓") }
+        case Cmd.getClock.rawValue where c.result != 2:
+            clockReplied = true
+            setBandClock(reason: "the band couldn't report its time")
+        case Cmd.setClock.rawValue:
+            note("band clock set: reply \(c.result)")
         default:
             break
         }
@@ -629,6 +642,47 @@ final class BandLink: NSObject, ObservableObject {
         q.asyncAfter(deadline: .now() + wait) { if self.reread != nil { self.startSync(force: true) } }
     }
 
+    // MARK: band clock
+
+    /// A band whose battery ran flat comes back with its clock stopped at the moment it died (event RTC_LOST), and
+    /// until the clock is set it saves NO sensor data to its memory, so nights are lost. On every connect the clock
+    /// is read; it is set to the phone's time when it is more than 2 s off, unreadable, or doesn't answer in 10 s.
+    /// SET_CLOCK on WHOOP 5/MG: command 10 with [u32 Unix seconds, little-endian][4 zero bytes], hardware-checked by
+    /// the open-source noop app (StrapClock.swift / BLEManager.setClockPayload). Read back afterwards.
+    private func checkBandClock() {
+        clockReplied = false
+        send(.getClock, [0])
+        q.asyncAfter(deadline: .now() + 10) {
+            if !self.clockReplied && self.dataChannel { self.setBandClock(reason: "the band didn't answer the time check") }
+        }
+    }
+
+    private func setBandClock(reason: String) {
+        guard dataChannel else { return }
+        if let at = lastClockSet, Date().timeIntervalSince(at) < 60 {
+            note("⚠️ band clock still wrong after setting it (\(reason))")
+            publish { self.clockNote = "The band didn't accept the time. Try More › Missing nights › Set band clock." }
+            return
+        }
+        lastClockSet = Date()
+        let now = UInt32(Date().timeIntervalSince1970.rounded())
+        let le = (0..<4).map { UInt8((now >> ($0 * 8)) & 0xFF) }
+        send(.setClock, le + [0, 0, 0, 0])
+        note("setting band clock (\(reason))")
+        publish { self.clockNote = "Band clock set to the phone's time." }
+        q.asyncAfter(deadline: .now() + 2) {
+            self.clockReplied = false
+            self.send(.getClock, [0])          // read back; the reply logs ✓ or tries once more
+        }
+        q.asyncAfter(deadline: .now() + 3.5) {
+            self.applyAlarm(AlarmConfig.current, force: true)   // the alarm time is in band time
+            self.startSync(force: true)
+        }
+    }
+
+    /// More › Missing nights button.
+    func setClockNow() { q.async { self.lastClockSet = nil; self.setBandClock(reason: "asked for") } }
+
     // MARK: sync
 
     private func startSync(force: Bool = false) {
@@ -739,6 +793,7 @@ final class BandLink: NSObject, ObservableObject {
             }
             if e.number == 14 && abs(Int(e.unix) - bandNow) < 60 { WakeGuard.shared.doubleTap() }
             if e.name == "BOOT" || e.name.contains("CONNECTION_UP") { nextAlarmCheck = Date().addingTimeInterval(5) }
+            if e.name == "RTC_LOST" && abs(Int(e.unix) - bandNow) < 600 { q.asyncAfter(deadline: .now() + 2) { self.checkBandClock() } }
             if e.name.contains("ALARM_EXECUTED") || e.number == 57 {
                 let rangAt = Date(timeIntervalSince1970: TimeInterval(Int(e.unix) - clockOffset))
                 note("band alarm rang at \(Self.fileStamp.string(from: rangAt)) (\(e.name))")
@@ -748,7 +803,7 @@ final class BandLink: NSObject, ObservableObject {
             }
             if let b = e.battery { publish { self.battery = Int(b.socPercent.rounded()) } }
         case let .commandResponse(c):
-            if [66, 67, 68, 69, 79, 122, 147].contains(c.command) { alarmReply(c) }
+            if [10, 66, 67, 68, 69, 79, 122, 147].contains(c.command) { alarmReply(c) }
             if let r = c.dataRange { lastRange = r }
             if let r = c.dataRange, let behind = r.pagesBehind {
                 let hours = Double(behind) / 245
@@ -902,7 +957,7 @@ extension BandLink: CBPeripheralDelegate {
             publish { self.dataChannel = true }
             setStatus(.connected)
             if liveWanted { send(.toggleRealtimeHR, [1]) }
-            send(.getClock, [0])
+            checkBandClock()
             q.asyncAfter(deadline: .now() + 2) { self.applyAlarm(AlarmConfig.current, force: true) }
             q.asyncAfter(deadline: .now() + 1) { self.startSync(force: true) }
         }

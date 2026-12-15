@@ -38,9 +38,11 @@ struct MissingNightsView: View {
                     Text(abs(off) < 120 ? "Band clock: correct" : "Band clock is \(Self.length(abs(off))) \(off < 0 ? "behind" : "ahead")")
                         .font(.footnote).foregroundStyle(abs(off) < 120 ? Color.secondary : Theme.yellow)
                 }
+                if !link.clockNote.isEmpty { Text(link.clockNote).font(.footnote) }
+                Button("Set band clock to this phone's time") { link.setClockNow() }.disabled(!link.dataChannel)
                 Button("Check again") { load() }.disabled(loading)
             } header: { Text("Saved on this phone") } footer: {
-                Text("Midnight to midnight. “Asleep” is what the band itself marked as sleep.")
+                Text("Midnight to midnight. “Asleep” is what the band itself marked as sleep. If the band’s battery runs flat its clock stops, and it saves nothing until the clock is set again: the app now does that by itself when it connects.")
             }
             .listRowBackground(Theme.card)
         }
