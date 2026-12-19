@@ -15,7 +15,7 @@ final class Engine: ObservableObject {
     private let work = DispatchQueue(label: "bandlab.engine", qos: .utility)
     private var lastAuto = Date.distantPast
     private static let onsetLagS = 14 * 60 + 6
-    private static let rhrOffset = 4.9
+    static let rhrOffset = 4.9
     private static let nightMergeS = 2 * 3600
 
     init() {
@@ -46,16 +46,20 @@ final class Engine: ObservableObject {
             let from = days.map { now - $0 * 86_400 } ?? max(newest - 86_400, now - 21 * 86_400)
             let records = Self.load(from: from - 3600, to: now)
             var computed = self.computeNights(records)
+            let live = HRSleep.liveMinutes(from: from - 3600, to: now)
+            computed = HRSleep.addNights(to: computed, records: records, live: live, stored: Store.shared.nights(), now: now)
             let previous = Store.shared.nights().filter { $0.onset < from - 3600 && $0.isNap != true }
             // The first raw second actually on the phone (older raw data is pruned), plus a 10-minute margin.
-            let firstRaw = records.first.map { Int($0.0.unix) + 600 } ?? from
+            let firstSecond: Int? = [records.first.map { Int($0.0.unix) }, live.keys.min().map { $0 * 60 }].compactMap { $0 }.min()
+            let firstRaw = firstSecond.map { $0 + 600 } ?? from
             computed = Self.replaceOverlapping(computed, loadedFrom: max(from - 3600, firstRaw))
             computed = self.score(computed, previous: previous)
             computed.forEach(Store.shared.saveNight)
             Store.shared.prune(keepDays: Settings.rawRetentionDays)
             let all = Store.shared.nights()
             // Morning summary notification once a new main night is scored (also when BLE-woken in the background).
-            MorningSummary.check(nights: all, dataUntil: records.last.map { Int($0.0.unix) })
+            let lastLive: Int? = live.keys.max().map { $0 * 60 }
+            MorningSummary.check(nights: all, dataUntil: [records.last.map { Int($0.0.unix) }, lastLive].compactMap { $0 }.max())
             DispatchQueue.main.async {
                 self.nights = all.filter { $0.isNap != true }
                 self.naps = all.filter { $0.isNap == true }
@@ -323,16 +327,19 @@ final class Engine: ObservableObject {
     /// Per-minute heart rate between two times, for detail charts (band history, else live seconds).
     static func minuteSeries(from: Int, to: Int) -> [(date: Date, hr: Double)] {
         let rows = load(from: from, to: to)
-        var minutes = perMinuteHR(rows[...])
-        if minutes.isEmpty {
-            var sums: [Int: (Int, Int)] = [:]
-            for s in Store.shared.liveHR(from: from, to: to) where (25...230).contains(s.hr) {
-                let m = s.unix / 60, v = sums[m] ?? (0, 0)
-                sums[m] = (v.0 + s.hr, v.1 + 1)
-            }
-            minutes = sums.mapValues { Double($0.0) / Double($0.1) }
-        }
+        let minutes = minutesWithLive(rows, from: from, to: to)
         return minutes.sorted { $0.key < $1.key }.map { (Date(timeIntervalSince1970: TimeInterval($0.key * 60)), $0.value) }
+    }
+
+    /// The band's own minutes, with the phone's saved live heart rate where the band has none.
+    static func minutesWithLive(_ rows: [(RecordHeader, R18)], from: Int, to: Int) -> [Int: Double] {
+        var sums: [Int: (Int, Int)] = [:]
+        for s in Store.shared.liveHR(from: from, to: to) where (25...230).contains(s.hr) {
+            let m = s.unix / 60, v = sums[m] ?? (0, 0)
+            sums[m] = (v.0 + s.hr, v.1 + 1)
+        }
+        let live = sums.mapValues { Double($0.0) / Double($0.1) }
+        return live.merging(perMinuteHR(rows[...])) { _, band in band }
     }
 
     static func perMinuteHR(_ rows: ArraySlice<(RecordHeader, R18)>) -> [Int: Double] {

@@ -34,6 +34,18 @@ struct TodayView: View {
         return "LAST RECORDED NIGHT · \(days) DAY\(days == 1 ? "" : "S") AGO"
     }
 
+    private func note(_ icon: String, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon).foregroundStyle(Theme.yellow)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.weight(.bold))
+                Text(text).font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .cardStyle(tint: Theme.yellow)
+    }
+
     private var staleCard: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "moon.zzz").foregroundStyle(Theme.yellow)
@@ -53,6 +65,7 @@ struct TodayView: View {
                 VStack(spacing: 12) {
                     StatusChip()
                     AlertsStack()
+                    if offset == 0 { RecordingWarning() }
                     dayPicker
                     heroRings
                     if offset == 0 { SleepImpactCard() }
@@ -115,6 +128,10 @@ struct TodayView: View {
     /// Coaching line, the extra insight cards and today's strain target.
     @ViewBuilder private func coaching(_ n: Night) -> some View {
         if isStale { staleCard } else { InsightCard(night: n) }
+        if n.source == "hr" {
+            note("heart.text.square", "Estimated from heart rate only",
+                 "The band saved nothing itself this night, so sleep times are less exact and there are no sleep stages.")
+        }
         InsightsStack(night: n)
         if let target = StrainScale.target(recovery: n.recovery), offset == 0, !isStale {
             SectionHeader("Strain target", info: .strain)
@@ -528,5 +545,25 @@ struct StressCard: View {
                 .font(Theme.number(20, .heavy)).monospacedDigit()
         }
         .frame(width: 60, height: 60)
+    }
+}
+
+/// Shown while the band is worn but isn't saving data to its own memory.
+struct RecordingWarning: View {
+    @EnvironmentObject var link: BandLink
+
+    var body: some View {
+        if link.notRecording {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.yellow)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("The band isn't saving data").font(.subheadline.weight(.bold))
+                    Text("Keep the phone near the band, also at night: the app records your heart rate itself and still makes a night from it. \(link.clockNote)")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .cardStyle(tint: Theme.yellow)
+        }
     }
 }

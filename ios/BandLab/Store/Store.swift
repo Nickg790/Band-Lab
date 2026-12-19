@@ -158,7 +158,15 @@ final class Store {
     /// Saves one history chunk. Called BEFORE that chunk is acknowledged to the band.
     func saveRecords(_ batch: [(layout: UInt8, unix: UInt32, subsec: UInt16, raw: [UInt8])]) {
         guard !batch.isEmpty else { return }
-        queue.sync { insertChunk(batch.map { ($0.unix, $0.raw) }) }
+        queue.sync {
+            insertChunk(batch.map { ($0.unix, $0.raw) })
+            // The band's own seconds replace the live backup for the same time (only where they are complete).
+            let t = batch.filter { $0.layout == 18 }.map { Int($0.unix) }
+            if let lo = t.min(), let hi = t.max(), Double(hi - lo + 1) <= 1.2 * Double(Set(t).count) {
+                flushLive()
+                run("DELETE FROM live_hr WHERE unix BETWEEN ? AND ?", [lo, hi])
+            }
+        }
     }
 
     /// Raw frames of one layout between two times, oldest first, duplicates (re-reads) removed.
@@ -189,16 +197,29 @@ final class Store {
 
     // MARK: live heart rate (standard heart-rate service or the band's own live stream)
 
+    private var liveBuffer: [(unix: Int, hr: Int, rr: String, source: String)] = []
+
+    /// Called every second, so rows are written 30 at a time.
     func saveLive(unix: Int, hr: Int, rr: [Int], source: String) {
         queue.async {
-            self.run("INSERT OR REPLACE INTO live_hr VALUES (?,?,?,?)",
-                     [unix, hr, rr.map(String.init).joined(separator: ","), source])
+            self.liveBuffer.append((unix, hr, rr.map(String.init).joined(separator: ","), source))
+            if self.liveBuffer.count >= 30 { self.flushLive() }
         }
+    }
+
+    /// On the store queue only.
+    private func flushLive() {
+        guard !liveBuffer.isEmpty else { return }
+        exec("BEGIN")
+        for r in liveBuffer { run("INSERT OR REPLACE INTO live_hr VALUES (?,?,?,?)", [r.unix, r.hr, r.rr, r.source]) }
+        exec("COMMIT")
+        liveBuffer.removeAll()
     }
 
     func liveHR(from: Int, to: Int) -> [(unix: Int, hr: Int, rr: [Int])] {
         queue.sync {
-            rows("SELECT unix, hr, rr FROM live_hr WHERE unix BETWEEN ? AND ? ORDER BY unix", [from, to]) { s in
+            flushLive()
+            return rows("SELECT unix, hr, rr FROM live_hr WHERE unix BETWEEN ? AND ? ORDER BY unix", [from, to]) { s in
                 (Int(sqlite3_column_int64(s, 0)), Int(sqlite3_column_int64(s, 1)),
                  Store.text(s, 2).split(separator: ",").compactMap { Int($0) })
             }

@@ -38,6 +38,7 @@ struct MissingNightsView: View {
                     Text(abs(off) < 120 ? "Band clock: correct" : "Band clock is \(Self.length(abs(off))) \(off < 0 ? "behind" : "ahead")")
                         .font(.footnote).foregroundStyle(abs(off) < 120 ? Color.secondary : Theme.yellow)
                 }
+                Text(link.notRecording ? "⚠️ The band is worn but isn't saving data" : lastSaved).font(.footnote).foregroundStyle(.secondary)
                 if !link.clockNote.isEmpty { Text(link.clockNote).font(.footnote) }
                 Button("Set band clock to this phone's time") { link.setClockNow() }.disabled(!link.dataChannel)
                 Button("Check again") { load() }.disabled(loading)
@@ -50,6 +51,12 @@ struct MissingNightsView: View {
         .navigationTitle("Missing nights")
         .onAppear { load() }
         .onChange(of: link.rereading) { _, busy in if !busy { load() } }
+    }
+
+    private var lastSaved: String {
+        let u = UserDefaults.standard.integer(forKey: "lastBandRecord")
+        guard u > 0 else { return "Nothing read from the band yet with this version" }
+        return "Newest second saved by the band: " + Date(timeIntervalSince1970: TimeInterval(u)).formatted(date: .abbreviated, time: .shortened)
     }
 
     private static func length(_ s: Int) -> String {

@@ -64,7 +64,7 @@ final class BandLink: NSObject, ObservableObject {
     private enum Cmd: UInt8 {
         case toggleRealtimeHR = 3, abortHistory = 20, sendHistory = 22, historyResult = 23, getDataRange = 34,
              setAlarm = 66, getAlarm = 67, runAlarm = 68, disableAlarm = 69, runHaptics = 79, stopHaptics = 122,
-             getHello = 145, getClock = 147, setClock = 10
+             getHello = 145, getClock = 147, setClock = 146, setClockOld = 10
     }
 
     private let q = DispatchQueue(label: "bandlab.ble")
@@ -110,7 +110,15 @@ final class BandLink: NSObject, ObservableObject {
     private var reread: Reread?
     private var lastRange: DataRange?              // from the sync in progress
     private var clockReplied = false
-    private var lastClockSet: Date?
+    private var newestRecord = UserDefaults.standard.integer(forKey: "lastBandRecord")
+    private var clockTries = 0
+    private var clockRound = 0
+    private var nextClockCheck = Date.distantFuture
+    /// Heart rate has been coming in without a break since then (= the band is worn).
+    private var wornSince = Date.distantFuture
+    private var lastWorn = Date.distantPast
+    /// The band is worn and synced, but isn't saving anything to its memory.
+    @Published private(set) var notRecording = false
     private var lastTickPost = Date.distantPast
     private var armedKey: String { get { UserDefaults.standard.string(forKey: "armedKey") ?? "" }
                                    set { UserDefaults.standard.set(newValue, forKey: "armedKey") } }
@@ -418,18 +426,13 @@ final class BandLink: NSObject, ObservableObject {
         case Cmd.getClock.rawValue where c.result == 1 && c.body.count >= 5:
             let band = Int(UInt32(c.body[1]) | UInt32(c.body[2]) << 8 | UInt32(c.body[3]) << 16 | UInt32(c.body[4]) << 24)
             clockOffset = band - Int(Date().timeIntervalSince1970)
-            clockReplied = true
             let off = clockOffset
             publish { self.clockOffsetShown = off }
             note("band clock offset \(clockOffset) s")
-            // A set is applied when the band gets to it (up to ~4 s late), so a read-back just after one may be a few s off.
-            let justSet = lastClockSet.map { Date().timeIntervalSince($0) < 60 } ?? false
-            if abs(off) > (justSet ? 10 : 2) { setBandClock(reason: "it was \(off) s off") }
-            else if let at = lastClockSet, Date().timeIntervalSince(at) < 30 { note("band clock set ✓") }
+            clockAnswer(off: off)
         case Cmd.getClock.rawValue where c.result != 2:
-            clockReplied = true
-            setBandClock(reason: "the band couldn't report its time")
-        case Cmd.setClock.rawValue:
+            clockAnswer(off: nil)
+        case Cmd.setClock.rawValue, Cmd.setClockOld.rawValue:
             note("band clock set: reply \(c.result)")
         default:
             break
@@ -644,44 +647,82 @@ final class BandLink: NSObject, ObservableObject {
 
     // MARK: band clock
 
-    /// A band whose battery ran flat comes back with its clock stopped at the moment it died (event RTC_LOST), and
-    /// until the clock is set it saves NO sensor data to its memory, so nights are lost. On every connect the clock
-    /// is read; it is set to the phone's time when it is more than 2 s off, unreadable, or doesn't answer in 10 s.
-    /// SET_CLOCK on WHOOP 5/MG: command 10 with [u32 Unix seconds, little-endian][4 zero bytes], hardware-checked by
-    /// the open-source noop app (StrapClock.swift / BLEManager.setClockPayload). Read back afterwards.
+    /// A band whose battery ran flat loses its clock (event RTC_LOST; it can restart in the year 2000), and until the
+    /// clock is set it saves NO sensor data to its memory, so nights are lost. The clock is read on every connect and
+    /// every hour, and set to the phone's time when it is off, unreadable, or doesn't answer in 10 s.
+    /// Two forms exist for WHOOP 5/MG (open-source noop project: PROTOCOL_TRANSPORT.md, BLEManager.setClockPayload):
+    ///   146: [revision 1][u32 Unix seconds][u16 fraction]    10 (older): [u32 Unix seconds][4 zero bytes]
+    /// They are tried in turn until the band's own clock reads back right; a "success" reply alone proves nothing.
     private func checkBandClock() {
+        nextClockCheck = Date().addingTimeInterval(3600)
         clockReplied = false
-        send(.getClock, [0])
+        send(.getClock, [1])
+        clockTimeout()
+    }
+
+    private func clockTimeout() {
+        clockRound += 1
+        let round = clockRound
         q.asyncAfter(deadline: .now() + 10) {
-            if !self.clockReplied && self.dataChannel { self.setBandClock(reason: "the band didn't answer the time check") }
+            if round == self.clockRound && !self.clockReplied && self.dataChannel { self.setBandClock(reason: "no answer to the time check") }
+        }
+    }
+
+    /// `off`: band time minus phone time, nil when the band couldn't say.
+    private func clockAnswer(off: Int?) {
+        clockReplied = true
+        // A set is applied when the band gets to it (up to ~4 s late), so be lenient right after one.
+        if let off, abs(off) <= (clockTries > 0 ? 10 : 5) {
+            guard clockTries > 0 else { return }
+            clockTries = 0
+            note("band clock set ✓")
+            publish { self.clockNote = "Band clock set ✓ It records again from now on." }
+            applyAlarm(AlarmConfig.current, force: true)        // the alarm time is in band time
+            startSync(force: true)
+        } else {
+            setBandClock(reason: off.map { "it was \($0) s off" } ?? "the band couldn't report its time")
         }
     }
 
     private func setBandClock(reason: String) {
         guard dataChannel else { return }
-        if let at = lastClockSet, Date().timeIntervalSince(at) < 60 {
-            note("⚠️ band clock still wrong after setting it (\(reason))")
-            publish { self.clockNote = "The band didn't accept the time. Try More › Missing nights › Set band clock." }
+        guard clockTries < 4 else {
+            clockTries = 0
+            nextClockCheck = Date().addingTimeInterval(600)
+            note("⚠️ the band didn't accept the time (\(reason)), trying again in 10 min")
+            publish { self.clockNote = "⚠️ The band didn't accept the time. Trying again in 10 minutes." }
             return
         }
-        lastClockSet = Date()
         let now = UInt32(Date().timeIntervalSince1970.rounded())
         let le = (0..<4).map { UInt8((now >> ($0 * 8)) & 0xFF) }
-        send(.setClock, le + [0, 0, 0, 0])
-        note("setting band clock (\(reason))")
-        publish { self.clockNote = "Band clock set to the phone's time." }
-        q.asyncAfter(deadline: .now() + 2) {
+        let newer = clockTries % 2 == 0
+        clockTries += 1
+        if newer { send(.setClock, [1] + le + [0, 0]) } else { send(.setClockOld, le + [0, 0, 0, 0]) }
+        note("setting band clock, form \(newer ? 146 : 10) (\(reason))")
+        publish { self.clockNote = "Setting the band's clock…" }
+        q.asyncAfter(deadline: .now() + 5) {
+            guard self.dataChannel else { return }
             self.clockReplied = false
-            self.send(.getClock, [0])          // read back; the reply logs ✓ or tries once more
-        }
-        q.asyncAfter(deadline: .now() + 3.5) {
-            self.applyAlarm(AlarmConfig.current, force: true)   // the alarm time is in band time
-            self.startSync(force: true)
+            self.send(.getClock, [1])                           // read back: clockAnswer decides
+            self.clockTimeout()
         }
     }
 
     /// More › Missing nights button.
-    func setClockNow() { q.async { self.lastClockSet = nil; self.setBandClock(reason: "asked for") } }
+    func setClockNow() { q.async { self.clockTries = 0; self.setBandClock(reason: "asked for") } }
+
+    /// After a sync: is the band really saving data while it is worn? If not, its clock is checked again right away.
+    private func checkRecording() {
+        let now = Date()
+        let age = Int(now.timeIntervalSince1970) - UserDefaults.standard.integer(forKey: "lastBandRecord")
+        let worn = now.timeIntervalSince(lastWorn) < 60 && now.timeIntervalSince(wornSince) > 45 * 60
+        let bad = worn && age > 45 * 60
+        if bad {
+            note("⚠️ the band is worn but its newest saved second is \(age / 60) min old")
+            if clockTries == 0 { checkBandClock() }
+        }
+        if worn || age < 45 * 60 { publish { self.notRecording = bad } }
+    }
 
     // MARK: sync
 
@@ -707,6 +748,8 @@ final class BandLink: NSObject, ObservableObject {
         pending.removeAll()
         syncing = false
         setStatus(.connected)
+        UserDefaults.standard.set(newestRecord, forKey: "lastBandRecord")
+        checkRecording()
         if recordsThisSync == 0 && complete == false {
             // The band answered but sent nothing: on firmware 50.43.x that is the WHOOP token lock.
             publish { self.historyLocked = true; self.syncNote = "Band is not releasing stored data (token lock). Live heart rate still works." }
@@ -714,6 +757,7 @@ final class BandLink: NSObject, ObservableObject {
             send(.abortHistory)
             note("history: nothing received, treating as locked")
             endReread("The band sent no stored data.")
+            NotificationCenter.default.post(name: .bandSynced, object: nil)    // nights can still come from live heart rate
             return
         }
         let now = Date()
@@ -734,6 +778,7 @@ final class BandLink: NSObject, ObservableObject {
     private func tick() {
         WakeGuard.shared.tick(link: self)
         checkBandAlarmIfDue()
+        if dataChannel && Date() >= nextClockCheck { checkBandClock() }
         if Date().timeIntervalSince(lastTickPost) >= 10 {
             lastTickPost = Date()
             NotificationCenter.default.post(name: .bandTick, object: nil)
@@ -762,6 +807,7 @@ final class BandLink: NSObject, ObservableObject {
                 r.last = max(r.last, Int(h.unix))
                 reread = r
             }
+            if h.layout == 18 && abs(Int(h.unix) - Int(Date().timeIntervalSince1970)) < 30 * 86_400 { newestRecord = max(newestRecord, Int(h.unix)) }
             pending.append((h.layout, h.unix, h.subsec, raw))
             recordsThisSync += 1
             lastHistoryFrame = Date()
@@ -793,7 +839,7 @@ final class BandLink: NSObject, ObservableObject {
             }
             if e.number == 14 && abs(Int(e.unix) - bandNow) < 60 { WakeGuard.shared.doubleTap() }
             if e.name == "BOOT" || e.name.contains("CONNECTION_UP") { nextAlarmCheck = Date().addingTimeInterval(5) }
-            if e.name == "RTC_LOST" && abs(Int(e.unix) - bandNow) < 600 { q.asyncAfter(deadline: .now() + 2) { self.checkBandClock() } }
+            if e.name == "RTC_LOST" && abs(Int(e.unix) - bandNow) < 600 { q.asyncAfter(deadline: .now() + 2) { self.clockTries = 0; self.checkBandClock() } }
             if e.name.contains("ALARM_EXECUTED") || e.number == 57 {
                 let rangAt = Date(timeIntervalSince1970: TimeInterval(Int(e.unix) - clockOffset))
                 note("band alarm rang at \(Self.fileStamp.string(from: rangAt)) (\(e.name))")
@@ -803,7 +849,7 @@ final class BandLink: NSObject, ObservableObject {
             }
             if let b = e.battery { publish { self.battery = Int(b.socPercent.rounded()) } }
         case let .commandResponse(c):
-            if [10, 66, 67, 68, 69, 79, 122, 147].contains(c.command) { alarmReply(c) }
+            if [10, 66, 67, 68, 69, 79, 122, 146, 147].contains(c.command) { alarmReply(c) }
             if let r = c.dataRange { lastRange = r }
             if let r = c.dataRange, let behind = r.pagesBehind {
                 let hours = Double(behind) / 245
@@ -822,11 +868,16 @@ final class BandLink: NSObject, ObservableObject {
         let rmssd = Whoop5Experimental.rmssdMs(rrWindow)
         publish { self.liveHR = hr; if !rr.isEmpty { self.liveRR = rr }; self.liveRMSSD = rmssd ?? self.liveRMSSD }
         SexSession.shared.onHR(hr)
-        // The band's own history already holds every second while the data channel works, so live seconds are
-        // only stored when that is not available (no bond yet, or the WHOOP token lock).
-        if unix != lastLiveSaved && (!dataChannel || historyLocked) {
-            lastLiveSaved = unix
-            Store.shared.saveLive(unix: unix, hr: hr, rr: rr, source: source)
+        let now = Date()
+        if now.timeIntervalSince(lastWorn) > 180 { wornSince = now }
+        lastWorn = now
+        // Every live second is kept as a backup in case the band saves nothing itself; the band's own data replaces
+        // it once synced (Store.saveRecords). A live stamp from a band with a wrong clock gets the phone's time.
+        let phone = Int(now.timeIntervalSince1970)
+        let at = abs(unix - phone) > 30 ? phone : unix
+        if at != lastLiveSaved {
+            lastLiveSaved = at
+            Store.shared.saveLive(unix: at, hr: hr, rr: rr, source: source)
         }
     }
 
@@ -957,6 +1008,7 @@ extension BandLink: CBPeripheralDelegate {
             publish { self.dataChannel = true }
             setStatus(.connected)
             if liveWanted { send(.toggleRealtimeHR, [1]) }
+            clockTries = 0
             checkBandClock()
             q.asyncAfter(deadline: .now() + 2) { self.applyAlarm(AlarmConfig.current, force: true) }
             q.asyncAfter(deadline: .now() + 1) { self.startSync(force: true) }

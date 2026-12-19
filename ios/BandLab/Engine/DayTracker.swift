@@ -40,15 +40,7 @@ final class DayTracker: ObservableObject {
             // The cycle starts when you fell asleep last night; with no recent night, the last 24 hours.
             let start = lastNight.map { now - $0.onset < 36 * 3600 ? $0.onset : now - 86_400 } ?? now - 86_400
             let rows = Engine.load(from: start, to: now)
-            var minutes = Engine.perMinuteHR(rows[...])
-            if minutes.isEmpty {
-                var sums: [Int: (Int, Int)] = [:]
-                for s in Store.shared.liveHR(from: start, to: now) where (25...230).contains(s.hr) {
-                    let m = s.unix / 60, v = sums[m] ?? (0, 0)
-                    sums[m] = (v.0 + s.hr, v.1 + 1)
-                }
-                minutes = sums.mapValues { Double($0.0) / Double($0.1) }
-            }
+            let minutes = Engine.minutesWithLive(rows, from: start, to: now)
             guard !minutes.isEmpty else { DispatchQueue.main.async { self.today = nil }; return }
             let load = minutes.values.filter { $0 >= 94 }.reduce(0) { $0 + exp(0.065 * ($1 - 100)) }
             let strain = min(21, 0.78115 * pow(load, 0.40855))
