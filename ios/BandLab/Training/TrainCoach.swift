@@ -1,10 +1,38 @@
 import SwiftUI
 import UIKit
 
-/// Food logged for one day (calories and protein), for the plan's 2,350 kcal / 185 g targets.
+/// Food logged for one day, for the plan's calorie / protein targets. Carbs and fat are tracked too.
 struct FoodDay: Codable, Equatable {
     var kcal = 0
     var protein = 0
+    var carbs = 0
+    var fat = 0
+
+    init(kcal: Int = 0, protein: Int = 0, carbs: Int = 0, fat: Int = 0) {
+        self.kcal = kcal; self.protein = protein; self.carbs = carbs; self.fat = fat
+    }
+
+    // Tolerate older saved days that stored only kcal and protein.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kcal = (try? c.decode(Int.self, forKey: .kcal)) ?? 0
+        protein = (try? c.decode(Int.self, forKey: .protein)) ?? 0
+        carbs = (try? c.decode(Int.self, forKey: .carbs)) ?? 0
+        fat = (try? c.decode(Int.self, forKey: .fat)) ?? 0
+    }
+}
+
+/// One logged food — from a description, a frequent tap, or typed numbers. Kept so the app can learn
+/// the foods you eat most and offer them as one-tap adds.
+struct FoodItem: Codable, Equatable, Identifiable {
+    var id = UUID().uuidString
+    var day: String
+    var name: String
+    var kcal: Int
+    var protein: Int
+    var carbs: Int
+    var fat: Int
+    var at: Date = Date()
 }
 
 /// One-second clock for the Train tab's timers, kept apart from TrainCoach so only the timers redraw each second.
@@ -23,6 +51,7 @@ final class TrainCoach: ObservableObject {
     @Published private(set) var history: [TWorkout] = []          // newest first
     @Published private(set) var weighIns: [BodyEntry] = []        // oldest first
     @Published private(set) var food: [String: FoodDay] = [:]
+    @Published private(set) var foodLog: [FoodItem] = []          // every logged item, oldest first
     @Published var prefs = TrainPrefs() { didSet { if prefs != oldValue { save(prefs, kind: "prefs", key: "prefs") } } }
 
     /// The expanded exercise card.
@@ -47,6 +76,7 @@ final class TrainCoach: ObservableObject {
         history = Self.load(TWorkout.self, kind: "workout").map { $0.1 }.sorted { $0.finishedAt > $1.finishedAt }
         weighIns = Self.load(BodyEntry.self, kind: "body").map { $0.1 }.sorted { $0.day < $1.day }
         food = Dictionary(Self.load(FoodDay.self, kind: "food"), uniquingKeysWith: { a, _ in a })
+        foodLog = Self.load(FoodItem.self, kind: "foodlog").map { $0.1 }.sorted { $0.at < $1.at }
         if let d = Self.load(TDraft.self, kind: "draft").first.map({ $0.1 }) {
             // A plan from an earlier day that was never started is replaced by today's.
             if d.date == TrainMath.day() || d.startedAt != nil { draft = d }
@@ -469,17 +499,52 @@ final class TrainCoach: ObservableObject {
 
     var foodToday: FoodDay { food[today] ?? FoodDay() }
 
-    func addFood(kcal: Int, protein: Int) {
+    /// The foods you log most (newest macros kept), for the learned quick-add row.
+    var frequentFoods: [FoodItem] {
+        var groups: [String: (count: Int, latest: FoodItem)] = [:]
+        for it in foodLog {
+            let key = it.name.lowercased().trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty else { continue }
+            if let g = groups[key] {
+                groups[key] = (g.count + 1, it.at >= g.latest.at ? it : g.latest)
+            } else {
+                groups[key] = (1, it)
+            }
+        }
+        return groups.values.sorted { ($0.count, $0.latest.at) > ($1.count, $1.latest.at) }
+            .prefix(6).map { $0.latest }
+    }
+
+    /// Log one food. An empty name is kept out of the learned quick-adds.
+    func logFood(name: String, kcal: Int, protein: Int, carbs: Int, fat: Int) {
+        let item = FoodItem(day: today, name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                            kcal: max(0, kcal), protein: max(0, protein), carbs: max(0, carbs), fat: max(0, fat))
+        guard item.kcal + item.protein + item.carbs + item.fat > 0 else { return }
+        foodLog.append(item)
+        save(item, kind: "foodlog", key: item.id)
         var f = foodToday
-        f.kcal = max(0, f.kcal + kcal)
-        f.protein = max(0, f.protein + protein)
+        f.kcal += item.kcal; f.protein += item.protein; f.carbs += item.carbs; f.fat += item.fat
         food[today] = f
         save(f, kind: "food", key: today)
+    }
+
+    /// Remove one logged item and subtract it from that day's totals.
+    func deleteFood(_ item: FoodItem) {
+        guard foodLog.contains(where: { $0.id == item.id }) else { return }
+        foodLog.removeAll { $0.id == item.id }
+        Store.shared.deleteTrain(kind: "foodlog", key: item.id)
+        var f = food[item.day] ?? FoodDay()
+        f.kcal = max(0, f.kcal - item.kcal); f.protein = max(0, f.protein - item.protein)
+        f.carbs = max(0, f.carbs - item.carbs); f.fat = max(0, f.fat - item.fat)
+        food[item.day] = f
+        save(f, kind: "food", key: item.day)
     }
 
     func resetFoodToday() {
         food[today] = FoodDay()
         save(FoodDay(), kind: "food", key: today)
+        for it in foodLog where it.day == today { Store.shared.deleteTrain(kind: "foodlog", key: it.id) }
+        foodLog.removeAll { $0.day == today }
     }
 
     // MARK: - Saving

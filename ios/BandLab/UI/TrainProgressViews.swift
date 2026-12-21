@@ -454,14 +454,19 @@ struct TrainRulesCard: View {
 struct TrainFoodPage: View {
     @ObservedObject private var coach = TrainCoach.shared
     @ObservedObject private var tracker = DayTracker.shared
-    @State private var kcal = ""
-    @State private var protein = ""
+    @State private var entry = ""
+    @State private var estimating = false
+    @State private var aiError: String?
+    @State private var showEstimate = false
+    @State private var gName = ""
+    @State private var gKcal = ""
+    @State private var gProtein = ""
+    @State private var gCarbs = ""
+    @State private var gFat = ""
+    @State private var mKcal = ""
+    @State private var mProtein = ""
     @State private var confirmReset = false
-
-    private let quick: [(String, Int, Int)] = [
-        ("Protein shake", 130, 25), ("Chicken 6 oz", 280, 53), ("4 eggs", 290, 25),
-        ("Greek yogurt cup", 130, 23), ("Lean beef 6 oz", 310, 44), ("Rice 1 cup", 205, 4),
-    ]
+    @FocusState private var entryFocused: Bool
 
     var body: some View {
         let f = coach.foodToday
@@ -472,35 +477,22 @@ struct TrainFoodPage: View {
             VStack(alignment: .leading, spacing: 12) {
                 meter("Calories", value: f.kcal, target: p.calories, unit: "kcal", color: Theme.strain)
                 meter("Protein", value: f.protein, target: p.protein, unit: "g", color: Theme.green)
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    ForEach(quick, id: \.0) { q in
-                        Button { coach.addFood(kcal: q.1, protein: q.2) } label: {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(q.0).font(.caption.weight(.semibold)).foregroundStyle(.primary)
-                                Text("\(q.2) g · \(q.1) kcal").font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondaryText)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 10).padding(.vertical, 8)
-                            .background(Theme.cardHigh, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Add \(q.0): \(q.2) grams protein, \(q.1) calories")
-                    }
+                HStack(spacing: 16) {
+                    macroPill("Carbs", f.carbs)
+                    macroPill("Fat", f.fat)
+                    Spacer()
                 }
-                HStack(spacing: 8) {
-                    field($kcal, "kcal")
-                    field($protein, "protein g")
-                    Button("Add") {
-                        coach.addFood(kcal: Int(kcal) ?? 0, protein: Int(protein) ?? 0)
-                        kcal = ""; protein = ""
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled((Int(kcal) ?? 0) == 0 && (Int(protein) ?? 0) == 0)
-                }
+                entryField
+                if showEstimate { estimatePreview }
+                if let e = aiError { Text(e).font(.caption).foregroundStyle(Theme.secondaryText) }
+                if !coach.frequentFoods.isEmpty { frequentRow }
+                manualRow
+                if !todayItems.isEmpty { loggedList }
                 HStack {
                     Text(advice(f, p)).font(.footnote).foregroundStyle(.secondary)
                     Spacer(minLength: 8)
-                    Button("Reset") { confirmReset = true }.font(.footnote).disabled(f.kcal == 0 && f.protein == 0)
+                    Button("Reset") { confirmReset = true }.font(.footnote)
+                        .disabled(f.kcal == 0 && f.protein == 0 && f.carbs == 0 && f.fat == 0)
                 }
             }
             .cardStyle()
@@ -509,6 +501,143 @@ struct TrainFoodPage: View {
         }
         .confirmationDialog("Clear today's food?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { coach.resetFoodToday() }
+        }
+    }
+
+    private var todayItems: [FoodItem] {
+        coach.foodLog.filter { $0.day == coach.today }.sorted { $0.at > $1.at }
+    }
+
+    private var entryField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                TextField("", text: $entry, prompt: Text("What did you eat? e.g. plate of pasta bolognese"), axis: .vertical)
+                    .lineLimit(1...3)
+                    .focused($entryFocused)
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(Theme.cardHigh, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Button { entryFocused = false; runEstimate() } label: {
+                    if estimating { ProgressView() } else { Text("Estimate").font(.subheadline.weight(.semibold)) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(estimating || entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !FoodAI.available)
+            }
+            if !FoodAI.available {
+                Text(FoodAI.unavailableReason).font(.caption2).foregroundStyle(Theme.secondaryText)
+            }
+        }
+    }
+
+    private func runEstimate() {
+        let text = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        aiError = nil
+        estimating = true
+        Task {
+            do {
+                let g = try await FoodAI.estimate(text)
+                gName = g.name.isEmpty ? text : g.name
+                gKcal = String(g.kcal); gProtein = String(g.protein); gCarbs = String(g.carbs); gFat = String(g.fat)
+                showEstimate = true
+            } catch let e as FoodAIError {
+                if case let .unavailable(m) = e { aiError = m }
+            } catch {
+                aiError = "Couldn’t estimate that. Try rewording, or type the numbers below."
+            }
+            estimating = false
+        }
+    }
+
+    private var estimatePreview: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("", text: $gName, prompt: Text("name"))
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(Theme.cardHigh, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            HStack(spacing: 8) {
+                field($gKcal, "kcal")
+                field($gProtein, "protein g")
+                field($gCarbs, "carbs g")
+                field($gFat, "fat g")
+            }
+            HStack {
+                Text("On-device estimate — tweak if needed.").font(.caption2).foregroundStyle(Theme.secondaryText)
+                Spacer()
+                Button("Cancel") { clearEstimate() }.font(.footnote)
+                Button("Log it") {
+                    coach.logFood(name: gName, kcal: Int(gKcal) ?? 0, protein: Int(gProtein) ?? 0,
+                                  carbs: Int(gCarbs) ?? 0, fat: Int(gFat) ?? 0)
+                    entry = ""
+                    clearEstimate()
+                }
+                .buttonStyle(.borderedProminent).font(.footnote)
+            }
+        }
+        .padding(10)
+        .background(Theme.cardHigh.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func clearEstimate() {
+        showEstimate = false
+        gName = ""; gKcal = ""; gProtein = ""; gCarbs = ""; gFat = ""
+    }
+
+    private var frequentRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("FREQUENT").font(.caption2.weight(.heavy)).tracking(1).foregroundStyle(Theme.secondaryText)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                ForEach(coach.frequentFoods) { q in
+                    Button { coach.logFood(name: q.name, kcal: q.kcal, protein: q.protein, carbs: q.carbs, fat: q.fat) } label: {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(q.name).font(.caption.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                            Text("\(q.protein) g P · \(q.kcal) kcal").font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondaryText)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10).padding(.vertical, 8)
+                        .background(Theme.cardHigh, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Add \(q.name): \(q.protein) grams protein, \(q.kcal) calories")
+                }
+            }
+        }
+    }
+
+    private var manualRow: some View {
+        HStack(spacing: 8) {
+            field($mKcal, "kcal")
+            field($mProtein, "protein g")
+            Button("Add") {
+                coach.logFood(name: "", kcal: Int(mKcal) ?? 0, protein: Int(mProtein) ?? 0, carbs: 0, fat: 0)
+                mKcal = ""; mProtein = ""
+            }
+            .buttonStyle(.bordered)
+            .disabled((Int(mKcal) ?? 0) == 0 && (Int(mProtein) ?? 0) == 0)
+        }
+    }
+
+    private var loggedList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("LOGGED TODAY").font(.caption2.weight(.heavy)).tracking(1).foregroundStyle(Theme.secondaryText)
+            ForEach(todayItems) { it in
+                HStack {
+                    Text(it.name.isEmpty ? "Manual entry" : it.name).font(.caption).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text("\(it.kcal) kcal · \(it.protein)P \(it.carbs)C \(it.fat)F")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondaryText)
+                    Button { coach.deleteFood(it) } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.secondaryText)
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Remove \(it.name.isEmpty ? "entry" : it.name)")
+                }
+            }
+        }
+    }
+
+    private func macroPill(_ label: String, _ v: Int) -> some View {
+        HStack(spacing: 4) {
+            Text(label.uppercased()).font(.caption2.weight(.heavy)).tracking(1).foregroundStyle(Theme.secondaryText)
+            Text("\(v) g").font(.caption.monospacedDigit().weight(.semibold))
         }
     }
 
@@ -582,7 +711,7 @@ struct TrainFoodPage: View {
 
     private func advice(_ f: FoodDay, _ p: TrainPrefs) -> String {
         let left = p.protein - f.protein
-        if f.kcal == 0 && f.protein == 0 { return "Tap a food or type numbers as you eat." }
+        if f.kcal == 0 && f.protein == 0 { return "Describe a meal above, tap a frequent food, or type numbers." }
         if f.kcal > p.calories + 150 { return "Over today's calories. Keep tomorrow on target; one day doesn't undo the week." }
         if left > 0 { return "\(left) g protein to go\(f.kcal < p.calories ? ", \(p.calories - f.kcal) kcal left" : "")." }
         return "Protein done. \(max(0, p.calories - f.kcal)) kcal left."

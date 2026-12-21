@@ -26,11 +26,18 @@ the band. Code: `ios/BandLab/Training/` (plan, suggestion engine, drawings, coac
 - Hard sets per muscle this week vs the plan, best set per exercise (first → best), history with each workout's heart
   rate chart, morning weigh-ins with a 7-day average and the calorie rule (aim −0.5 to −1 lb a week: gaining → −150
   kcal; losing over 1.5 lb a week after week 1 → +150). The latest weigh-in also updates the profile weight.
-- 16:8 eating window, calories and protein for the day (quick-add foods), steps and day strain from DayTracker.
+- 16:8 eating window, full macros for the day (calories, protein, carbs, fat), steps and day strain from DayTracker.
+- Food logging is AI-assisted and free: type a meal like "plate of pasta bolognese" and Apple's on-device model
+  (Foundation Models, iOS 26 + Apple Intelligence) estimates the macros — no network, no API key, no cost. You can
+  edit the estimate before logging. `FoodAI` wraps the model and reports `available`/`unavailableReason`; when it is
+  off the page falls back to the learned quick-adds and typed numbers. There is no fixed quick-add list: the
+  `FREQUENT` row is your most-logged foods (`TrainCoach.frequentFoods`), each re-logged with its remembered macros.
+  Every entry is a `FoodItem` (name, macros, day); today's items show under `LOGGED TODAY` and can be removed one by
+  one. `FoodDay` (the per-day total) decodes older saved days that had only kcal and protein.
 
 ## Storage
-Table `train (kind, key, json)` in `bandlab.sqlite`: kinds `workout`, `draft`, `body`, `food`, `prefs`. It is part of
-the normal database backup. Nothing leaves the phone.
+Table `train (kind, key, json)` in `bandlab.sqlite`: kinds `workout`, `draft`, `body`, `food`, `foodlog`, `prefs`. It
+is part of the normal database backup. Nothing leaves the phone.
 
 ## Tests
 The Foundation-only files (`TrainPlan`, `TrainEngine`, `TrainDrawing*`) compile without SwiftUI, so the suggestion
