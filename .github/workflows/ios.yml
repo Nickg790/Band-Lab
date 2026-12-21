@@ -33,7 +33,7 @@ jobs:
       - name: Build (unsigned)
         working-directory: ios
         run: |
-          xcodebuild -project BandLab.xcodeproj -scheme BandLab -configuration Release             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""             build > build.log 2>&1 && status=0 || status=$?
+          xcodebuild -project BandLab.xcodeproj -scheme BandLab -configuration Release             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build             MARKETING_VERSION=0.1.${{ github.run_number }} CURRENT_PROJECT_VERSION=${{ github.run_number }}             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""             build > build.log 2>&1 && status=0 || status=$?
           grep -E "error:|BUILD (SUCCEEDED|FAILED)" build.log | head -60 || true
           exit $status
 
