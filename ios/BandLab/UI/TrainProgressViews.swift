@@ -1,0 +1,641 @@
+import SwiftUI
+import Charts
+
+// Train tab: workout summary, Progress page, Food page and plan settings.
+
+// MARK: - Workout summary
+
+/// Sheet shown after Finish (and from a "Done today" card).
+struct TrainSummaryView: View {
+    let workout: TWorkout
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            TrainSummaryContent(workout: workout)
+                .navigationTitle("Workout done")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+struct TrainSummaryContent: View {
+    let workout: TWorkout
+    var deletable = false
+    @ObservedObject private var coach = TrainCoach.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmDelete = false
+
+    private var w: TWorkout { workout }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                head
+                if let prs = w.prs, !prs.isEmpty { bests(prs) }
+                if let s = w.hrSeries, s.count > 6 { heart(s) }
+                exercises
+                if deletable {
+                    Button(role: .destructive) { confirmDelete = true } label: {
+                        Label("Delete this workout", systemImage: "trash").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.top, 8)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 24)
+        }
+        .screenBackground()
+        .confirmationDialog("Delete this workout?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { coach.delete(w); dismiss() }
+        } message: { Text("Its sets stop counting toward targets and bests.") }
+    }
+
+    private var head: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                PillLabel("Day \(w.day)", color: Theme.accent)
+                Text(w.startedAt.formatted(.dateTime.weekday(.wide).month().day().hour().minute()))
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+            }
+            Text(w.title).font(Theme.number(22, .heavy))
+            DetailStatRow(stats: [
+                DetailStat(label: "Sets", value: "\(w.sets)"),
+                DetailStat(label: "Minutes", value: "\(Int(w.minutes.rounded()))", color: w.minutes > 50 ? Theme.yellow : .primary),
+                DetailStat(label: "Strain", value: w.strain.map { String(format: "%.1f", $0) } ?? "–", color: Theme.strain),
+                DetailStat(label: "kcal", value: w.calories.map { "\(Int($0.rounded()))" } ?? "–"),
+            ])
+            if w.avgHR != nil || w.recovery != nil {
+                HStack(spacing: 14) {
+                    if let a = w.avgHR { Label("avg \(Int(a.rounded()))", systemImage: "heart") }
+                    if let m = w.maxHR { Label("max \(Int(m.rounded()))", systemImage: "heart.fill") }
+                    if let r = w.recovery {
+                        Label("\(Int(r.rounded()))% recovery", systemImage: "bolt.heart").foregroundStyle(Theme.recovery(r))
+                    }
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondaryText)
+            }
+            if w.hrSeries == nil {
+                Text("No heart rate for this workout: wear the band with Band Lab connected to get strain, calories and zones.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .cardStyle()
+    }
+
+    private func bests(_ prs: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(prs.count == 1 ? "New best" : "\(prs.count) new bests", systemImage: "trophy.fill")
+                .font(.headline).foregroundStyle(Theme.yellow)
+            ForEach(prs, id: \.self) { Text($0).font(.subheadline) }
+        }
+        .cardStyle(tint: Theme.yellow)
+    }
+
+    private func heart(_ s: [Int]) -> some View {
+        let lo = Double((s.min() ?? 60) - 8), hi = Double((s.max() ?? 180) + 6)
+        let marks = w.ex.flatMap(\.sets).compactMap(\.doneAt).map { $0.timeIntervalSince(w.startedAt) / 60 }
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionHeader("Heart rate", trailing: "dashes = sets")
+            Chart {
+                ForEach(marks.indices, id: \.self) { i in
+                    RuleMark(x: .value("Set", marks[i]))
+                        .foregroundStyle(Theme.accent.opacity(0.35))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                }
+                ForEach(s.indices, id: \.self) { i in
+                    AreaMark(x: .value("Minute", Double(i) / 6), yStart: .value("Low", lo), yEnd: .value("HR", Double(s[i])))
+                        .foregroundStyle(LinearGradient(colors: [Theme.red.opacity(0.35), Theme.red.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+                        .interpolationMethod(.monotone)
+                    LineMark(x: .value("Minute", Double(i) / 6), y: .value("HR", Double(s[i])))
+                        .foregroundStyle(Theme.red)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .interpolationMethod(.monotone)
+                }
+            }
+            .chartYScale(domain: lo...hi)
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 5)) { v in
+                    AxisGridLine().foregroundStyle(Theme.line)
+                    AxisValueLabel { if let m = v.as(Double.self) { Text("\(Int(m))m") } }
+                }
+            }
+            .frame(height: 150)
+            if let z = w.zoneMinutes { ZoneBar(minutes: z) }
+            let drops = w.ex.flatMap(\.sets).compactMap(\.drop60)
+            if !drops.isEmpty {
+                let avg = Double(drops.reduce(0, +)) / Double(drops.count)
+                Text("Heart rate fell \(Int(avg.rounded())) bpm on average in the first minute of rest. 20+ is good; it rises as you get fitter.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .cardStyle()
+    }
+
+    private var exercises: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader("Sets")
+            ForEach(w.ex) { e in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Circle().fill(e.group.color).frame(width: 6, height: 6)
+                        Text(e.name).font(.subheadline.weight(.semibold))
+                    }
+                    Text(e.sets.map { TrainMath.setText($0) + ($0.peakHR.map { " ♥\($0)" } ?? "") }.joined(separator: "  ·  "))
+                        .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondaryText)
+                }
+            }
+        }
+        .cardStyle()
+    }
+}
+
+/// Minutes in heart-rate zones 1-5 as one stacked bar with a legend.
+struct ZoneBar: View {
+    let minutes: [Double]
+
+    var body: some View {
+        let z = Array(minutes.dropFirst().prefix(5))
+        let total = max(0.01, z.reduce(0, +))
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { g in
+                HStack(spacing: 2) {
+                    ForEach(z.indices, id: \.self) { i in
+                        if z[i] > 0 {
+                            RoundedRectangle(cornerRadius: 3).fill(HeartZones.color(i + 1))
+                                .frame(width: max(3, (g.size.width - 8) * z[i] / total))
+                        }
+                    }
+                }
+            }
+            .frame(height: 10)
+            HStack(spacing: 10) {
+                ForEach(z.indices, id: \.self) { i in
+                    HStack(spacing: 3) {
+                        Circle().fill(HeartZones.color(i + 1)).frame(width: 6, height: 6)
+                        Text("Z\(i + 1) \(Int(z[i].rounded()))m").font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondaryText)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Progress page
+
+struct TrainProgressPage: View {
+    @ObservedObject private var coach = TrainCoach.shared
+    @State private var showAll = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            SectionHeader("This week", trailing: "\(coach.weekDone) of 4 workouts")
+            weekCard
+            SectionHeader("Body weight", trailing: "aim: −0.5 to −1 lb a week")
+            WeightCard()
+            SectionHeader("Best lifts", trailing: "first → best")
+            bestCard
+            SectionHeader("History", trailing: coach.history.isEmpty ? nil : "\(coach.history.count) workouts")
+            historyCard
+            SectionHeader("How it works")
+            TrainRulesCard()
+        }
+    }
+
+    private var weekCard: some View {
+        let from = TrainMath.weekStart(start: coach.prefs.blockStart, today: coach.today)
+        let done = TrainMath.setsByGroup(coach.history, draft: coach.draft, from: from)
+        let targets = TrainMath.weekTargets(week: max(1, min(3, coach.block.week)))
+        let groups = MuscleGroup.allCases.filter { (targets[$0] ?? 0) > 0 || (done[$0] ?? 0) > 0 }
+        let week = coach.history.filter { $0.date >= from }
+        let strains = week.compactMap(\.strain)
+        return VStack(alignment: .leading, spacing: 10) {
+            ForEach(groups) { g in
+                let d = done[g] ?? 0, t = targets[g] ?? 0
+                HStack(spacing: 10) {
+                    Text(g.name).font(.subheadline.weight(.semibold)).frame(width: 78, alignment: .leading)
+                    ProgressView(value: Double(min(d, max(t, 1))), total: Double(max(t, 1))).tint(g.color)
+                    Text(t > 0 ? "\(d)/\(t)" : "\(d)").font(.caption.monospacedDigit()).foregroundStyle(d >= t && t > 0 ? Theme.green : Theme.secondaryText)
+                        .frame(width: 40, alignment: .trailing)
+                }
+            }
+            Text("Hard sets per muscle this week vs the plan. Chest gets the most on purpose.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if !week.isEmpty {
+                Divider().overlay(Theme.line)
+                HStack(spacing: 14) {
+                    Label("\(Int(week.reduce(0) { $0 + $1.minutes }.rounded())) min", systemImage: "timer")
+                    if !strains.isEmpty { Label(String(format: "strain %.1f avg", strains.reduce(0, +) / Double(strains.count)), systemImage: "flame") }
+                    Label("\(week.reduce(0) { $0 + ($1.prs?.count ?? 0) }) bests", systemImage: "trophy")
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .cardStyle()
+    }
+
+    private var bestCard: some View {
+        let bests = TrainMath.bestLifts(coach.history)
+        return VStack(alignment: .leading, spacing: 10) {
+            if bests.isEmpty {
+                Text("Finish a workout and your best set on each exercise shows up here, with how far it has come.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(bests) { b in
+                HStack(spacing: 10) {
+                    Circle().fill(b.group.color).frame(width: 7, height: 7)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(b.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(b.bodyweight ? "\(b.first.reps) → \(b.best.reps) reps" : "\(TrainMath.setText(strip(b.first))) → \(TrainMath.setText(strip(b.best)))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondaryText)
+                    }
+                    Spacer(minLength: 0)
+                    let gain = gainPct(b)
+                    if gain > 0.5 {
+                        Text("+\(Int(gain.rounded()))%").font(.caption.weight(.bold).monospacedDigit()).foregroundStyle(Theme.green)
+                    }
+                }
+            }
+        }
+        .cardStyle()
+    }
+
+    private func strip(_ s: TSet) -> TSet { var x = s; x.effort = nil; return x }
+
+    private func gainPct(_ b: TrainMath.BestLift) -> Double {
+        let f = b.bodyweight ? Double(b.first.reps) : TrainMath.e1rm(b.first)
+        let n = b.bodyweight ? Double(b.best.reps) : TrainMath.e1rm(b.best)
+        return f > 0 ? (n / f - 1) * 100 : 0
+    }
+
+    private var historyCard: some View {
+        let list = showAll ? coach.history : Array(coach.history.prefix(8))
+        return VStack(alignment: .leading, spacing: 0) {
+            if list.isEmpty {
+                Text("Workouts you finish land here with their heart rate, strain and bests.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(list) { w in
+                NavigationLink {
+                    TrainSummaryContent(workout: w, deletable: true)
+                        .navigationTitle(w.title)
+                        .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(spacing: 0) {
+                            Text(TrainMath.date(w.date).formatted(.dateTime.weekday(.abbreviated))).font(.caption2.weight(.bold)).foregroundStyle(Theme.secondaryText)
+                            Text(TrainMath.date(w.date).formatted(.dateTime.day())).font(Theme.number(20, .heavy))
+                        }
+                        .frame(width: 38)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(w.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                            Text(line(w)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondaryText).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        if let n = w.prs?.count, n > 0 { Image(systemName: "trophy.fill").font(.caption).foregroundStyle(Theme.yellow) }
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(Theme.secondaryText)
+                    }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if w.id != list.last?.id { Divider().overlay(Theme.line) }
+            }
+            if coach.history.count > 8 {
+                Button(showAll ? "Show fewer" : "Show all \(coach.history.count)") { withAnimation { showAll.toggle() } }
+                    .font(.footnote.weight(.semibold)).padding(.top, 8)
+            }
+        }
+        .cardStyle()
+    }
+
+    private func line(_ w: TWorkout) -> String {
+        var parts = ["\(w.sets) sets", "\(Int(w.minutes.rounded())) min"]
+        if let s = w.strain { parts.append(String(format: "strain %.1f", s)) }
+        if let c = w.calories { parts.append("\(Int(c.rounded())) kcal") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Body weight
+
+struct WeightCard: View {
+    @ObservedObject private var coach = TrainCoach.shared
+    @State private var lb = ""
+    @State private var waist = ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        let e = coach.weighIns
+        let today = coach.today
+        let avg = TrainMath.avgWeight(e, at: today)
+        let trend = TrainMath.weightTrend(e, today: today, week: coach.block.week)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                stat("Latest", e.last.map { String(format: "%.1f", $0.lb) } ?? "–", unit: "lb")
+                stat("7-day avg", avg.map { String(format: "%.1f", $0) } ?? "–", unit: "lb")
+                if let a = avg {
+                    let c = a - coach.prefs.startLb
+                    stat("Since start", String(format: "%@%.1f", c > 0 ? "+" : c < 0 ? "−" : "", abs(c)), unit: "lb",
+                         color: c > 0.3 ? Theme.yellow : Theme.green)
+                }
+            }
+            if e.count >= 2 { chart(e) }
+            Text(trend?.advice ?? "Weigh in every morning after the bathroom, before food or water. Two weeks of weigh-ins give the trend; single days swing 1–3 lb with water.")
+                .font(.footnote).foregroundStyle(trend == nil ? Color.secondary : Color.primary)
+            HStack(spacing: 8) {
+                TextField("", text: $lb, prompt: Text("Today, lb"))
+                    .keyboardType(.decimalPad).focused($typing)
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(Theme.cardHigh, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                TextField("", text: $waist, prompt: Text("Waist, in"))
+                    .keyboardType(.decimalPad).focused($typing)
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(Theme.cardHigh, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .frame(width: 100)
+                Button("Save") {
+                    if let v = Double(lb.replacingOccurrences(of: ",", with: ".")) {
+                        coach.logWeight(v, waist: Double(waist.replacingOccurrences(of: ",", with: ".")))
+                        lb = ""; waist = ""; typing = false
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(Double(lb.replacingOccurrences(of: ",", with: ".")) == nil)
+            }
+            if !e.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(Array(e.suffix(4).reversed())) { x in
+                        HStack {
+                            Text(TrainMath.date(x.day).formatted(.dateTime.weekday(.abbreviated).month().day())).font(.caption)
+                            Spacer()
+                            if let w = x.waist { Text(String(format: "%.1f in", w)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondaryText) }
+                            Text(String(format: "%.1f lb", x.lb)).font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                        .contextMenu {
+                            Button(role: .destructive) { coach.deleteWeight(x) } label: { Label("Delete", systemImage: "trash") }
+                        }
+                    }
+                }
+            }
+        }
+        .cardStyle()
+    }
+
+    private func stat(_ label: String, _ value: String, unit: String, color: Color = .primary) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label.uppercased()).font(.system(size: 9, weight: .heavy)).tracking(0.8).foregroundStyle(Theme.secondaryText)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value).font(Theme.number(22, .heavy)).monospacedDigit().foregroundStyle(color)
+                Text(unit).font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func chart(_ e: [BodyEntry]) -> some View {
+        let recent = Array(e.suffix(42))
+        let lo = (recent.map(\.lb).min() ?? 170) - 1, hi = (recent.map(\.lb).max() ?? 180) + 1
+        let avgs: [Double] = recent.map { TrainMath.avgWeight(e, at: $0.day) ?? $0.lb }
+        return Chart {
+            ForEach(recent.indices, id: \.self) { i in
+                PointMark(x: .value("Day", TrainMath.date(recent[i].day)), y: .value("lb", recent[i].lb))
+                    .foregroundStyle(Theme.secondaryText.opacity(0.7))
+                    .symbolSize(18)
+            }
+            ForEach(recent.indices, id: \.self) { i in
+                LineMark(x: .value("Day", TrainMath.date(recent[i].day)), y: .value("7-day avg", avgs[i]))
+                    .foregroundStyle(Theme.accent)
+                    .lineStyle(StrokeStyle(lineWidth: 2.5))
+                    .interpolationMethod(.monotone)
+            }
+        }
+        .chartYScale(domain: lo...hi)
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                AxisGridLine().foregroundStyle(Theme.line)
+                AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+            }
+        }
+        .frame(height: 120)
+    }
+}
+
+// MARK: - Rules
+
+struct TrainRulesCard: View {
+    private let rules: [(String, String)] = [
+        ("scalemass", "Blue numbers are the target for each set. Lift that, type what you really did if it was different, then rate it: Easy = 3+ reps left, Medium = 1–2, Hard = none, Failed = missed."),
+        ("arrow.up.arrow.down", "Easy at the target or at the top of the range: the next set goes up. Failed or short: it comes down. Next workout: every set at the top, or mostly easy, means up 5 lb (dumbbells, cables) or 10 lb (machines)."),
+        ("calendar", "4 days a week, 45 minutes or less. The plan rotates A → B → C → D. Week 1 has one set fewer everywhere; weeks 2–3 run as written."),
+        ("bolt.heart", "Recovery from your band sets the day: green, push the last chest set to Hard; yellow, stop presses at Medium; red, one set fewer and nothing to failure."),
+        ("timer", "Rest 2 min on presses, rows and pulldowns, 75 s on the rest. The band buzzes when rest is over. Your heart rate dropping 20+ bpm in the first minute is a good sign."),
+        ("figure.walk", "Nothing heavy on the lower back. Sharp pain or pain down the leg: stop that exercise and get it checked."),
+        ("fork.knife", "2,300–2,400 calories, 180–190 g protein, 16:8 eating window, 8–10k steps. Never below about 1,700. No multi-day fasts, water cutting or diuretics."),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(rules, id: \.1) { r in
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: r.0).font(.subheadline).foregroundStyle(Theme.accent).frame(width: 22)
+                    Text(r.1).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .cardStyle()
+    }
+}
+
+// MARK: - Food page
+
+struct TrainFoodPage: View {
+    @ObservedObject private var coach = TrainCoach.shared
+    @ObservedObject private var tracker = DayTracker.shared
+    @State private var kcal = ""
+    @State private var protein = ""
+    @State private var confirmReset = false
+
+    private let quick: [(String, Int, Int)] = [
+        ("Protein shake", 130, 25), ("Chicken 6 oz", 280, 53), ("4 eggs", 290, 25),
+        ("Greek yogurt cup", 130, 23), ("Lean beef 6 oz", 310, 44), ("Rice 1 cup", 205, 4),
+    ]
+
+    var body: some View {
+        let f = coach.foodToday
+        let p = coach.prefs
+        VStack(spacing: 12) {
+            TimelineView(.everyMinute) { t in windowCard(t.date) }
+            SectionHeader("Today", trailing: "\(p.calories) kcal · \(p.protein) g protein")
+            VStack(alignment: .leading, spacing: 12) {
+                meter("Calories", value: f.kcal, target: p.calories, unit: "kcal", color: Theme.strain)
+                meter("Protein", value: f.protein, target: p.protein, unit: "g", color: Theme.green)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(quick, id: \.0) { q in
+                        Button { coach.addFood(kcal: q.1, protein: q.2) } label: {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(q.0).font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                                Text("\(q.2) g · \(q.1) kcal").font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondaryText)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10).padding(.vertical, 8)
+                            .background(Theme.cardHigh, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Add \(q.0): \(q.2) grams protein, \(q.1) calories")
+                    }
+                }
+                HStack(spacing: 8) {
+                    field($kcal, "kcal")
+                    field($protein, "protein g")
+                    Button("Add") {
+                        coach.addFood(kcal: Int(kcal) ?? 0, protein: Int(protein) ?? 0)
+                        kcal = ""; protein = ""
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled((Int(kcal) ?? 0) == 0 && (Int(protein) ?? 0) == 0)
+                }
+                HStack {
+                    Text(advice(f, p)).font(.footnote).foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Button("Reset") { confirmReset = true }.font(.footnote).disabled(f.kcal == 0 && f.protein == 0)
+                }
+            }
+            .cardStyle()
+            SectionHeader("Movement")
+            movementCard
+        }
+        .confirmationDialog("Clear today's food?", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("Clear", role: .destructive) { coach.resetFoodToday() }
+        }
+    }
+
+    private func windowCard(_ now: Date) -> some View {
+        let p = coach.prefs
+        let cal = Calendar.current
+        let h = Double(cal.component(.hour, from: now)) + Double(cal.component(.minute, from: now)) / 60
+        let a = Double(p.windowStart), b = Double(p.windowEnd)
+        let open = a <= b ? (h >= a && h < b) : (h >= a || h < b)
+        let until = open ? (b - h + 24).truncatingRemainder(dividingBy: 24) : (a - h + 24).truncatingRemainder(dividingBy: 24)
+        let color = open ? Theme.green : Theme.sleep
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(open ? "Eating window open" : "Fasting", systemImage: open ? "fork.knife" : "moon.stars.fill")
+                    .font(.headline).foregroundStyle(color)
+                Spacer()
+                Text(String(format: "%dh %02dm %@", Int(until), Int((until * 60).truncatingRemainder(dividingBy: 60)), open ? "left" : "to go"))
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.track)
+                    let x0 = g.size.width * a / 24, x1 = g.size.width * (b >= a ? b : b + 24) / 24
+                    Capsule().fill(Theme.green.opacity(0.45)).frame(width: max(4, min(g.size.width, x1) - x0)).offset(x: x0)
+                    Circle().fill(.white).frame(width: 10, height: 10).offset(x: g.size.width * h / 24 - 5)
+                }
+            }
+            .frame(height: 10)
+            Text("\(hour(p.windowStart))–\(hour(p.windowEnd)). Get most of your protein in 3 meals of 50–60 g. Black coffee, water and electrolytes are fine while fasting.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .cardStyle()
+    }
+
+    private var movementCard: some View {
+        let t = tracker.today
+        let steps = t?.steps
+        return VStack(alignment: .leading, spacing: 10) {
+            meter("Steps", value: steps ?? 0, target: 9000, unit: "", color: Theme.accent, label: steps == nil ? "no step data yet" : "goal 8–10k")
+            if let s = t?.strain {
+                HStack {
+                    Label(String(format: "Day strain so far %.1f", s), systemImage: "flame")
+                    Spacer()
+                    if let c = t?.calories { Text("\(Int(c.rounded())) kcal burned").monospacedDigit() }
+                }
+                .font(.caption).foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .cardStyle()
+    }
+
+    private func meter(_ title: String, value: Int, target: Int, unit: String, color: Color, label: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title.uppercased()).font(.caption2.weight(.heavy)).tracking(1).foregroundStyle(Theme.secondaryText)
+                Spacer()
+                Text(value.formatted()).font(Theme.number(20, .heavy)).monospacedDigit()
+                Text(label ?? "/ \(target.formatted()) \(unit)").font(.caption).foregroundStyle(.secondary)
+            }
+            ProgressView(value: Double(min(value, target)), total: Double(max(1, target)))
+                .tint(value > target + target / 10 ? Theme.yellow : color)
+        }
+    }
+
+    private func field(_ text: Binding<String>, _ prompt: String) -> some View {
+        TextField("", text: text, prompt: Text(prompt))
+            .keyboardType(.numberPad)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(Theme.cardHigh, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func advice(_ f: FoodDay, _ p: TrainPrefs) -> String {
+        let left = p.protein - f.protein
+        if f.kcal == 0 && f.protein == 0 { return "Tap a food or type numbers as you eat." }
+        if f.kcal > p.calories + 150 { return "Over today's calories. Keep tomorrow on target; one day doesn't undo the week." }
+        if left > 0 { return "\(left) g protein to go\(f.kcal < p.calories ? ", \(p.calories - f.kcal) kcal left" : "")." }
+        return "Protein done. \(max(0, p.calories - f.kcal)) kcal left."
+    }
+
+    private func hour(_ h: Int) -> String {
+        let d = Calendar.current.date(from: DateComponents(hour: h % 24)) ?? Date()
+        return d.formatted(.dateTime.hour())
+    }
+}
+
+// MARK: - Settings
+
+struct TrainSettingsSheet: View {
+    @ObservedObject private var coach = TrainCoach.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var startLb = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    DatePicker("Block starts", selection: Binding(get: { TrainMath.date(coach.prefs.blockStart) },
+                                                                  set: { coach.prefs.blockStart = TrainMath.day($0) }),
+                               displayedComponents: .date)
+                    Button("Restart the 3 weeks today") { coach.prefs.blockStart = TrainMath.day() }
+                } header: { Text("Plan") } footer: { Text("Week 1 eases in with one set fewer. After week 3 the plan keeps rotating A → D.") }
+                Section("Food") {
+                    Stepper("Calories: \(coach.prefs.calories)", value: $coach.prefs.calories, in: 1700...4000, step: 50)
+                    Stepper("Protein: \(coach.prefs.protein) g", value: $coach.prefs.protein, in: 100...300, step: 5)
+                    Stepper("Window opens: \(coach.prefs.windowStart):00", value: $coach.prefs.windowStart, in: 0...23)
+                    Stepper("Window closes: \(coach.prefs.windowEnd):00", value: $coach.prefs.windowEnd, in: 0...23)
+                }
+                Section {
+                    HStack {
+                        Text("Starting weight")
+                        Spacer()
+                        TextField("lb", text: $startLb).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 80)
+                            .onChange(of: startLb) { _, v in if let x = Double(v), x > 50 { coach.prefs.startLb = x } }
+                        Text("lb").foregroundStyle(.secondary)
+                    }
+                } header: { Text("Body") } footer: { Text("Used for \"since start\" and for workout calories until you log a weigh-in.") }
+                Section {
+                    Toggle("Buzz the band when rest is over", isOn: $coach.prefs.buzzAfterRest)
+                } header: { Text("Band") } footer: {
+                    Text("Workouts, weigh-ins and food are saved on this phone with the rest of your band data, and go into backups.")
+                }
+            }
+            .screenBackground()
+            .navigationTitle("Plan settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .onAppear { startLb = TrainMath.fmt(coach.prefs.startLb) }
+        }
+    }
+}

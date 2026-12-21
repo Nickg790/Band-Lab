@@ -42,9 +42,9 @@ struct ContentView: View {
         TabView {
             TodayView().tabItem { Label("Today", systemImage: "circle.circle") }
             LiveView().tabItem { Label("Live", systemImage: "waveform.path.ecg") }
+            TrainView().tabItem { Label("Train", systemImage: "dumbbell.fill") }
             TrendsView().tabItem { Label("Trends", systemImage: "chart.xyaxis.line") }
-            JournalView().tabItem { Label("Check-in", systemImage: "checklist") }
-            SettingsView().tabItem { Label("More", systemImage: "gearshape") }
+            SettingsView().tabItem { Label("More", systemImage: "gearshape") }   // the morning check-in is in More
         }
         .background(Theme.bg.ignoresSafeArea())
         .fullScreenCover(isPresented: Binding(get: { wake.ringing && AlarmConfig.current.antiSnooze }, set: { _ in })) {

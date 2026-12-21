@@ -1,0 +1,38 @@
+# Train tab
+
+A 3-week chest-focused plan (4 days a week, 45 minutes, no heavy lower-back work) built into the app so it can use
+the band. Code: `ios/BandLab/Training/` (plan, suggestion engine, drawings, coach) and `ios/BandLab/UI/Train*.swift`.
+
+## Workout
+- Plan days A–D rotate (A → B → C → D). Week 1 has one set fewer on every exercise. Any exercise can be swapped
+  (a best match is suggested from the same muscle group), skipped, moved, or added; each has a stick-figure drawing
+  (faded = start, solid = finish, red arrow = direction) and a "How to" video search.
+- Every set has a weight and rep target. Rating a set (Easy 3+ reps left, Medium 1–2, Hard 0, Failed) checks it off,
+  starts the rest timer and moves the next target up, down or keeps it. The next workout starts from the last one:
+  all sets at the top of the range or mostly easy means up 5 lb (dumbbells, cables) or 10 lb (machines); missing the
+  range means a small drop. Logic: `TrainMath.base` / `TrainMath.advice` in `TrainEngine.swift`.
+- Readiness from last night's recovery, sleep, resting HR and HRV (vs the 14 nights before): green, push the last
+  chest set; yellow, presses stop at Medium; red, one set fewer on each exercise (can be undone).
+
+## Band data used
+- Live heart rate during the workout (live mode is switched on while a workout runs). Every live second is already
+  kept in `live_hr`, so the workout reads its heart rate from there: nothing is lost if the app is closed mid-workout.
+- Per set: peak heart rate in the 90 s before it was checked off, and the drop in the first minute of rest.
+- Per workout: average and max HR, minutes in zones (HeartZones), strain (the app's day-strain formula applied to the
+  workout's minutes) and calories (Keytel heart-rate formula, never below resting burn).
+- Rest timer: the band buzzes when rest is over (and a phone notification fires if the app is in the background).
+
+## Progress and food
+- Hard sets per muscle this week vs the plan, best set per exercise (first → best), history with each workout's heart
+  rate chart, morning weigh-ins with a 7-day average and the calorie rule (aim −0.5 to −1 lb a week: gaining → −150
+  kcal; losing over 1.5 lb a week after week 1 → +150). The latest weigh-in also updates the profile weight.
+- 16:8 eating window, calories and protein for the day (quick-add foods), steps and day strain from DayTracker.
+
+## Storage
+Table `train (kind, key, json)` in `bandlab.sqlite`: kinds `workout`, `draft`, `body`, `food`, `prefs`. It is part of
+the normal database backup. Nothing leaves the phone.
+
+## Tests
+The Foundation-only files (`TrainPlan`, `TrainEngine`, `TrainDrawing*`) compile without SwiftUI, so the suggestion
+rules, weekly targets, readiness levels, heart-rate maths and drawings are checked by `tests/train/main.swift`
+(the command to run it is at the top of the file; any Swift 5.9+ toolchain, Linux included).

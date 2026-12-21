@@ -21,3 +21,23 @@ Sources: https://github.com/OpenStrap/edge/issues/673 (open), DarioDML/OpenHoop 
      out of range are permanent).
    - While the token lasts: also use the WHOOP channel for history + the richer data.
 3. Use the 2-year WHOOP export to calibrate our own models (sleep staging, recovery) on HR + R-R inputs.
+
+## Our band, December 2026 (from the phone database, bandlab.sqlite)
+- History came off normally until **2026-12-10 00:51 UTC**. At that moment the band logged `BOOT` and `RTC_LOST`:
+  it restarted and lost its clock. It then ran on a year-2000 clock (906 events stamped 2000-01-01..04) until the app
+  set the time again; real 2026 timestamps resume on Dec 19.
+- No history has been released since the reset. Commands are answered, so this matches the token lock above
+  (a reset band without a fresh WHOOP token), not a broken band.
+- Dec 3–14 have almost no live heart rate either (the phone was rarely connected); Dec 15–19 have 13–21 h a day of
+  standard heart rate. Those gaps can't be recovered: what the band holds in flash stays locked.
+- The only legitimate way to unlock history again is the official WHOOP app syncing the band (it writes a new token).
+  We still don't capture, replay, forge or bypass the token.
+
+## What we can still get
+- Standard heart rate + R-R (0x2A37), every second the phone is connected: HR, HRV, resting HR, strain, HR sleep.
+  About half of those seconds carry R-R intervals.
+- Workouts logged in the Train tab: peak heart rate per set, heart-rate drop in the first minute of rest, zones,
+  strain and calories per workout (docs/train.md).
+- A fresh WHOOP data export (Account › Data export in the WHOOP app or web) to extend `whoop_days` past 2026-11-21.
+- The official WHOOP API (docs/whoop-api-notes.md) while a membership is active.
+

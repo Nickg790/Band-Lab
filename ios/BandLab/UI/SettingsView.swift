@@ -13,6 +13,10 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Daily") {
+                    NavigationLink { JournalView(embedded: true) } label: { Label("Morning check-in", systemImage: "checklist") }
+                }
+                .listRowBackground(Theme.card)
                 Section("Band") {
                     LabeledContent("Status", value: link.status.rawValue)
                     LabeledContent("Data channel", value: link.dataChannel ? "Open" : "Closed")

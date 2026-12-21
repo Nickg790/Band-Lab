@@ -27,6 +27,7 @@ final class Store {
         CREATE TABLE IF NOT EXISTS nights (onset INTEGER PRIMARY KEY, json TEXT);
         CREATE TABLE IF NOT EXISTS checkins (day TEXT PRIMARY KEY, json TEXT);
         CREATE TABLE IF NOT EXISTS whoop_days (day TEXT PRIMARY KEY, json TEXT);
+        CREATE TABLE IF NOT EXISTS train (kind TEXT, key TEXT, json TEXT, PRIMARY KEY (kind, key));
         """)
         migrateLegacyRecords()
         seedBundledWhoopHistory()
@@ -273,6 +274,23 @@ final class Store {
     func whoopDays() -> [WhoopDay] {
         queue.sync { rows("SELECT json FROM whoop_days ORDER BY day") { Store.text($0, 0) } }
             .compactMap { try? JSONDecoder().decode(WhoopDay.self, from: Data($0.utf8)) }
+    }
+
+    // MARK: training (Train tab: workouts, weigh-ins, the workout in progress, settings)
+
+    func saveTrain(kind: String, key: String, json: String) {
+        queue.sync { run("INSERT OR REPLACE INTO train VALUES (?,?,?)", [kind, key, json]) }
+    }
+
+    func deleteTrain(kind: String, key: String) {
+        queue.sync { run("DELETE FROM train WHERE kind = ? AND key = ?", [kind, key]) }
+    }
+
+    /// Every saved document of one kind, ordered by key.
+    func trainDocs(kind: String) -> [(key: String, json: String)] {
+        queue.sync {
+            rows("SELECT key, json FROM train WHERE kind = ? ORDER BY key", [kind]) { (Store.text($0, 0), Store.text($0, 1)) }
+        }
     }
 
     // MARK: housekeeping
