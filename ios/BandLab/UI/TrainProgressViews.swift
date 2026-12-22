@@ -454,6 +454,7 @@ struct TrainRulesCard: View {
 struct TrainFoodPage: View {
     @ObservedObject private var coach = TrainCoach.shared
     @ObservedObject private var tracker = DayTracker.shared
+    @ObservedObject private var ped = Pedometer.shared
     @State private var entry = ""
     @State private var estimating = false
     @State private var aiError: String?
@@ -502,6 +503,7 @@ struct TrainFoodPage: View {
         .confirmationDialog("Clear today's food?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { coach.resetFoodToday() }
         }
+        .onAppear { ped.start() }
     }
 
     private var todayItems: [FoodItem] {
@@ -674,9 +676,15 @@ struct TrainFoodPage: View {
 
     private var movementCard: some View {
         let t = tracker.today
-        let steps = t?.steps
+        // Steps come from the band when it still reports them; otherwise from the iPhone's own pedometer
+        // (the band's step data is gone after the firmware lock). Show whichever is higher.
+        let band = t?.steps
+        let phone = ped.stepsToday
+        let steps: Int? = (band == nil && phone == nil) ? nil : max(band ?? 0, phone ?? 0)
+        let fromPhone = (band ?? 0) == 0 && (phone ?? 0) > 0
         return VStack(alignment: .leading, spacing: 10) {
-            meter("Steps", value: steps ?? 0, target: 9000, unit: "", color: Theme.accent, label: steps == nil ? "no step data yet" : "goal 8–10k")
+            meter("Steps", value: steps ?? 0, target: 9000, unit: "", color: Theme.accent,
+                  label: steps == nil ? "no step data yet" : (fromPhone ? "iPhone · goal 8–10k" : "goal 8–10k"))
             if let s = t?.strain {
                 HStack {
                     Label(String(format: "Day strain so far %.1f", s), systemImage: "flame")
