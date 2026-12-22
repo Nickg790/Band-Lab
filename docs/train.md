@@ -41,10 +41,16 @@ the band. Code: `ios/BandLab/Training/` (plan, suggestion engine, drawings, coac
   `FREQUENT` row is your most-logged foods (`TrainCoach.frequentFoods`), each re-logged with its remembered macros.
   Every entry is a `FoodItem` (name, macros, day); today's items show under `LOGGED TODAY` and can be removed one by
   one. `FoodDay` (the per-day total) decodes older saved days that had only kcal and protein.
+- Barcode scanning: "Scan a barcode" opens a live camera scanner (`BarcodeScannerSheet`, VisionKit
+  `DataScannerViewController`, on device) and looks the code up on Open Food Facts — a free, open database, no account
+  or API key (`FoodLookup`). Only the barcode number is sent; no personal data. The lookup returns per-serving and/or
+  per-100 g macros; `ScannedFoodEditor` lets you pick servings (or grams) and logs the scaled macros through the same
+  `logFood`. Not found / offline falls back to the typed/AI entry. Needs camera permission (`NSCameraUsageDescription`).
 
 ## Storage
 Table `train (kind, key, json)` in `bandlab.sqlite`: kinds `workout`, `draft`, `body`, `food`, `foodlog`, `prefs`. It
-is part of the normal database backup. Nothing leaves the phone.
+is part of the normal database backup and stays on the phone. The one network call anywhere in Train is the barcode
+lookup, which sends only the scanned number to Open Food Facts; macro estimates and everything else stay on device.
 
 ## Tests
 The Foundation-only files (`TrainPlan`, `TrainEngine`, `TrainDrawing*`) compile without SwiftUI, so the suggestion

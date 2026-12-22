@@ -467,6 +467,10 @@ struct TrainFoodPage: View {
     @State private var mKcal = ""
     @State private var mProtein = ""
     @State private var confirmReset = false
+    @State private var showScanner = false
+    @State private var scanning = false
+    @State private var scanError: String?
+    @State private var scanned: ScannedFood?
     @FocusState private var entryFocused: Bool
 
     var body: some View {
@@ -484,8 +488,16 @@ struct TrainFoodPage: View {
                     Spacer()
                 }
                 entryField
+                scanButton
+                if scanning {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Looking up the barcode…").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if showEstimate { estimatePreview }
                 if let e = aiError { Text(e).font(.caption).foregroundStyle(Theme.secondaryText) }
+                if let e = scanError { Text(e).font(.caption).foregroundStyle(Theme.secondaryText) }
                 if !coach.frequentFoods.isEmpty { frequentRow }
                 manualRow
                 if !todayItems.isEmpty { loggedList }
@@ -503,7 +515,57 @@ struct TrainFoodPage: View {
         .confirmationDialog("Clear today's food?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { coach.resetFoodToday() }
         }
+        .sheet(isPresented: $showScanner) {
+            BarcodeScannerSheet { code in
+                showScanner = false
+                lookUp(code)
+            }
+        }
+        .sheet(item: $scanned) { f in
+            ScannedFoodEditor(food: f) { name, kcal, protein, carbs, fat in
+                coach.logFood(name: name, kcal: kcal, protein: protein, carbs: carbs, fat: fat)
+            }
+        }
         .onAppear { ped.start() }
+    }
+
+    private var scanButton: some View {
+        Button { startScan() } label: {
+            Label("Scan a barcode", systemImage: "barcode.viewfinder")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .disabled(scanning)
+    }
+
+    private func startScan() {
+        scanError = nil
+        entryFocused = false
+        showScanner = true
+    }
+
+    private func lookUp(_ code: String) {
+        scanError = nil
+        scanning = true
+        Task {
+            do {
+                let f = try await FoodLookup.lookup(code)
+                scanning = false
+                scanned = f
+            } catch let e as FoodLookupError {
+                scanning = false
+                switch e {
+                case .notFound:
+                    scanError = "That barcode isn’t in the food database (or has no nutrition listed). Type the food above, or add the numbers by hand."
+                case .network:
+                    scanError = "Couldn’t reach the food database. Check your connection and try again, or enter it manually."
+                }
+            } catch {
+                scanning = false
+                scanError = "Something went wrong with that scan. Enter the food manually."
+            }
+        }
     }
 
     private var todayItems: [FoodItem] {
