@@ -27,10 +27,13 @@ the band. Code: `ios/BandLab/Training/` (plan, suggestion engine, drawings, coac
   rate chart, morning weigh-ins with a 7-day average and the calorie rule (aim −0.5 to −1 lb a week: gaining → −150
   kcal; losing over 1.5 lb a week after week 1 → +150). The latest weigh-in also updates the profile weight.
 - 16:8 eating window, full macros for the day (calories, protein, carbs, fat), steps and day strain from DayTracker.
-- Steps on the Movement card come from the band's own step counter when it still reports it, and otherwise from the
-  iPhone's pedometer (`Pedometer`, `CMPedometer`), counting from the start of the day. After the firmware data lock
-  the band stops reporting steps, so the iPhone is the source; the label shows "iPhone" when it is. Needs Apple's
-  Motion & Fitness permission (`NSMotionUsageDescription`), which the alarm already uses.
+- Steps come from the band's own step counter when it still reports them, and otherwise from the iPhone's pedometer
+  (`Pedometer`, `CMPedometer`), counting from the start of the day. `DayTracker` merges the two into `DayLive.steps`
+  (with `stepsFromPhone` flagging the source), so every "today" step figure — the Today tab, the Fitness view and the
+  Train Movement card — shows it; the Movement card adds "iPhone" to its label when the iPhone is the source. After
+  the firmware data lock the band stops reporting steps, so the iPhone becomes the source. `Pedometer` starts at app
+  launch and nudges `DayTracker` once on its first reading of the day. Needs Apple's Motion & Fitness permission
+  (`NSMotionUsageDescription`), which the alarm already uses.
 - Food logging is AI-assisted and free: type a meal like "plate of pasta bolognese" and Apple's on-device model
   (Foundation Models, iOS 26 + Apple Intelligence) estimates the macros — no network, no API key, no cost. You can
   edit the estimate before logging. `FoodAI` wraps the model and reports `available`/`unavailableReason`; when it is

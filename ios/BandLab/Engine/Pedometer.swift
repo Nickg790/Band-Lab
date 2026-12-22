@@ -14,6 +14,7 @@ final class Pedometer: ObservableObject {
 
     private let pedometer = CMPedometer()
     private var updating = false
+    private var nudged = false       // did we kick DayTracker once after the first reading of the day?
     private var dayStart = Calendar.current.startOfDay(for: Date())
 
     private init() {}
@@ -27,6 +28,7 @@ final class Pedometer: ObservableObject {
             dayStart = today
             pedometer.stopUpdates()
             updating = false
+            nudged = false
             DispatchQueue.main.async { self.stepsToday = nil }
         }
         // Immediate backfill for the figure, then live updates to keep it current.
@@ -46,6 +48,8 @@ final class Pedometer: ObservableObject {
         DispatchQueue.main.async {
             // numberOfSteps is cumulative from dayStart; keep the max seen to avoid any transient dip.
             self.stepsToday = max(self.stepsToday ?? 0, n)
+            // The minute timer picks up later changes; nudge once so the first reading shows without the wait.
+            if !self.nudged { self.nudged = true; DayTracker.shared.refresh() }
         }
     }
 }

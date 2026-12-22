@@ -31,7 +31,7 @@ struct BandLabApp: App {
                 .tint(Theme.accent)
         }
         .onChange(of: phase) { _, now in
-            if now == .active { link.syncNow(); engine.recompute(); tracker.start() } else { tracker.stop() }
+            if now == .active { link.syncNow(); engine.recompute(); tracker.start(); Pedometer.shared.start() } else { tracker.stop() }
         }
     }
 }

@@ -9,6 +9,7 @@ struct DayLive: Equatable {
     var strain: Double
     var calories: Double?
     var steps: Int?
+    var stepsFromPhone = false      // today's step count came from the iPhone (the band's aren't available)
     var avgHR: Double?
     var maxHR: Double?
     var zoneMinutes: [Double]       // zones 0-5
@@ -34,6 +35,7 @@ final class DayTracker: ObservableObject {
     func stop() { timer?.invalidate(); timer = nil }
 
     func refresh() {
+        let phoneSteps = Pedometer.shared.stepsToday     // read on the caller (main); used in the merge below
         work.async {
             let now = Int(Date().timeIntervalSince1970)
             let lastNight = Engine.shared.nights.last
@@ -57,9 +59,13 @@ final class DayTracker: ObservableObject {
             let recentStress = stress.suffix(10).compactMap(\.value).last
             let workouts = WorkoutDetector.detect(minutes: minutes, stepsPerMinute: WorkoutDetector.stepsPerMinute(rows[...]),
                                                   rest: rest, maxHR: hrMax)
+            // Steps: the band's own counter when it still reports them (rows present), otherwise the iPhone's.
+            let bandSteps = rows.isEmpty ? nil : Engine.steps(rows[...])
+            let steps: Int? = (bandSteps == nil && phoneSteps == nil) ? nil : max(bandSteps ?? 0, phoneSteps ?? 0)
+            let stepsPhone = (bandSteps ?? 0) == 0 && (phoneSteps ?? 0) > 0
             let day = DayLive(start: Date(timeIntervalSince1970: TimeInterval(start)), strain: strain,
                               calories: Engine.calories(hours: hours, avgHR: avg, strain: strain),
-                              steps: rows.isEmpty ? nil : Engine.steps(rows[...]), avgHR: avg,
+                              steps: steps, stepsFromPhone: stepsPhone, avgHR: avg,
                               maxHR: minutes.values.max(), zoneMinutes: zones,
                               stressNow: recentStress,
                               stressAverage: scored.isEmpty ? nil : scored.reduce(0, +) / Double(scored.count),

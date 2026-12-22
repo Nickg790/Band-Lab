@@ -676,12 +676,10 @@ struct TrainFoodPage: View {
 
     private var movementCard: some View {
         let t = tracker.today
-        // Steps come from the band when it still reports them; otherwise from the iPhone's own pedometer
-        // (the band's step data is gone after the firmware lock). Show whichever is higher.
-        let band = t?.steps
-        let phone = ped.stepsToday
-        let steps: Int? = (band == nil && phone == nil) ? nil : max(band ?? 0, phone ?? 0)
-        let fromPhone = (band ?? 0) == 0 && (phone ?? 0) > 0
+        // DayTracker already merges iPhone steps into today's total (band when it reports them, else iPhone).
+        // Fall back to the raw pedometer reading when there's no live day at all (band fully disconnected).
+        let steps = t?.steps ?? ped.stepsToday
+        let fromPhone = t?.stepsFromPhone ?? (ped.stepsToday != nil)
         return VStack(alignment: .leading, spacing: 10) {
             meter("Steps", value: steps ?? 0, target: 9000, unit: "", color: Theme.accent,
                   label: steps == nil ? "no step data yet" : (fromPhone ? "iPhone · goal 8–10k" : "goal 8–10k"))
