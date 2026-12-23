@@ -458,6 +458,7 @@ struct TrainFoodPage: View {
     @State private var entry = ""
     @State private var estimating = false
     @State private var aiError: String?
+    @State private var usedGemini = false
     @State private var showEstimate = false
     @State private var gName = ""
     @State private var gKcal = ""
@@ -584,10 +585,12 @@ struct TrainFoodPage: View {
                     if estimating { ProgressView() } else { Text("Estimate").font(.subheadline.weight(.semibold)) }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(estimating || entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !FoodAI.available)
+                .disabled(estimating || entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          || !(FoodAI.available || CoachKeychain.get()?.isEmpty == false))
             }
-            if !FoodAI.available {
-                Text(FoodAI.unavailableReason).font(.caption2).foregroundStyle(Theme.secondaryText)
+            if !FoodAI.available && CoachKeychain.get()?.isEmpty != false {
+                Text(FoodAI.unavailableReason + " Or add a free Gemini key in More ▸ AI coach.")
+                    .font(.caption2).foregroundStyle(Theme.secondaryText)
             }
         }
     }
@@ -597,14 +600,26 @@ struct TrainFoodPage: View {
         guard !text.isEmpty else { return }
         aiError = nil
         estimating = true
+        let key = CoachKeychain.get()
         Task {
             do {
-                let g = try await FoodAI.estimate(text)
+                let g: MacroGuess
+                if let key, !key.isEmpty {
+                    do { g = try await GeminiClient.estimateFood(text, key: key); usedGemini = true }
+                    catch {
+                        guard FoodAI.available else { throw error }
+                        g = try await FoodAI.estimate(text); usedGemini = false
+                    }
+                } else {
+                    g = try await FoodAI.estimate(text); usedGemini = false
+                }
                 gName = g.name.isEmpty ? text : g.name
                 gKcal = String(g.kcal); gProtein = String(g.protein); gCarbs = String(g.carbs); gFat = String(g.fat)
                 showEstimate = true
             } catch let e as FoodAIError {
                 if case let .unavailable(m) = e { aiError = m }
+            } catch let e as CoachError {
+                aiError = e.errorDescription
             } catch {
                 aiError = "Couldn’t estimate that. Try rewording, or type the numbers below."
             }
@@ -625,7 +640,7 @@ struct TrainFoodPage: View {
                 field($gFat, "fat g")
             }
             HStack {
-                Text("On-device estimate — tweak if needed.").font(.caption2).foregroundStyle(Theme.secondaryText)
+                Text((usedGemini ? "Gemini estimate" : "On-device estimate") + " — tweak if needed.").font(.caption2).foregroundStyle(Theme.secondaryText)
                 Spacer()
                 Button("Cancel") { clearEstimate() }.font(.footnote)
                 Button("Log it") {

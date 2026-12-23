@@ -1,10 +1,11 @@
 import Foundation
 import Security
 
-// The in-app AI coach: ask training / nutrition / recovery questions and get answers from Google's
-// Gemini. The key is yours, pasted once in More ▸ AI coach and kept in the iOS Keychain — never in
-// the app's code, its database, or a backup. Only your questions and the chat so far are sent to Google —
-// none of your health, recovery or food data from the app.
+// The in-app AI coach: ask training / nutrition / recovery questions and get answers from Google's Gemini,
+// which also powers the Food page's macro estimates. The key is yours, pasted once in More ▸ AI coach and
+// kept in the iOS Keychain — never in the app's code, its database, or a backup. Your questions and the chat
+// are sent to Google; with "Let the coach see my data" on (More ▸ AI coach), a short summary of your recovery,
+// sleep, food and training goes too, so answers fit you — never your name or anything identifying.
 
 /// The Gemini API key, stored in the iOS Keychain (not UserDefaults or the SQLite store, so it never
 /// lands in an export or iCloud backup of the database).
@@ -85,6 +86,39 @@ enum GeminiClient {
             model = found
             return try await call(model: found, system: system, history: history, key: key)
         }
+    }
+
+    /// A free-text food/meal → macro estimate, using the same key. Returns whole-gram macros.
+    static func estimateFood(_ description: String, key: String) async throws -> MacroGuess {
+        let sys = """
+        You estimate the nutrition of a described meal or food for an adult. Given a short description such \
+        as "plate of pasta bolognese" or "2 eggs and toast", give your single best estimate for the WHOLE \
+        described amount; assume a typical portion when no amount is given. Reply with ONLY a compact JSON \
+        object and nothing else, exactly: {"name":"short food name","kcal":int,"protein":int,"carbs":int,"fat":int}. \
+        Use realistic, non-zero whole numbers; macros in grams.
+        """
+        let text = try await reply(system: sys,
+                                   history: [(role: .user, text: "Estimate the nutrition of: \(description)")],
+                                   key: key)
+        return try parseMacros(from: text, fallback: description)
+    }
+
+    private static func parseMacros(from text: String, fallback: String) throws -> MacroGuess {
+        guard let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close else {
+            throw CoachError.empty
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(text[open...close].utf8))) as? [String: Any] else {
+            throw CoachError.empty
+        }
+        func int(_ key: String) -> Int {
+            if let n = obj[key] as? NSNumber { return n.intValue }
+            if let s = obj[key] as? String, let d = Double(s) { return Int(d.rounded()) }
+            return 0
+        }
+        let name = (obj["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return MacroGuess(name: name.isEmpty ? fallback : name,
+                          kcal: max(0, int("kcal")), protein: max(0, int("protein")),
+                          carbs: max(0, int("carbs")), fat: max(0, int("fat")))
     }
 
     private static func call(model: String, system: String,
@@ -209,6 +243,12 @@ final class CoachChat: ObservableObject {
 
     var hasKey: Bool { CoachKeychain.get()?.isEmpty == false }
 
+    /// Whether to send a short, non-identifying summary of the person's data with each question.
+    nonisolated static var shareData: Bool {
+        get { UserDefaults.standard.object(forKey: "coach.shareData") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "coach.shareData") }
+    }
+
     func send() {
         let question = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !sending else { return }
@@ -218,9 +258,10 @@ final class CoachChat: ObservableObject {
         messages.append(Msg(role: .user, text: question))
         sending = true
         let convo = messages.map { (role: $0.role, text: $0.text) }
+        let sys = Self.shareData ? Self.system + "\n\n" + CoachContext.summary() : Self.system
         Task {
             do {
-                let answer = try await GeminiClient.reply(system: Self.system, history: convo, key: key)
+                let answer = try await GeminiClient.reply(system: sys, history: convo, key: key)
                 messages.append(Msg(role: .coach, text: answer))
             } catch {
                 // Drop the unanswered question so a retry doesn't send two user turns in a row; put it back in the box.
@@ -251,4 +292,36 @@ final class CoachChat: ObservableObject {
     - You are not a doctor. For injuries, symptoms, medications or medical conditions, give general \
     information and suggest they see a professional; never give prescription-drug dosing.
     """
+}
+
+/// A short, non-identifying summary of the person's Band Lab data, sent with coach questions when
+/// "Let the coach see my data" is on. Numbers only — never a name, birth date or anything identifying.
+enum CoachContext {
+    @MainActor
+    static func summary() -> String {
+        let p = Profile.current
+        let c = TrainCoach.shared
+        var lines: [String] = []
+        lines.append("Age \(Int(p.age)), \(p.isMale ? "male" : "female"), \(Int(p.heightCm)) cm, about \(Int(c.currentLb.rounded())) lb.")
+
+        let r = c.readiness
+        var night: [String] = []
+        if let rec = r.recovery { night.append("recovery \(Int(rec))%") }
+        if let sh = r.sleepHours { night.append(String(format: "%.1f h sleep", sh)) }
+        if let n = c.lastNight {
+            if let hrv = n.hrv { night.append("HRV \(Int(hrv)) ms") }
+            if let rhr = n.rhr { night.append("resting HR \(Int(rhr)) bpm") }
+        }
+        if !night.isEmpty { lines.append("Last night: \(night.joined(separator: ", ")) (readiness \(r.level.rawValue)).") }
+
+        let f = c.foodToday
+        lines.append("Today so far: \(f.kcal) kcal, \(f.protein) g protein, \(f.carbs) g carbs, \(f.fat) g fat.")
+
+        lines.append("Training: 4-day chest-focused block, week \(c.block.week); \(c.weekDone) of 4 workouts done this week; next is Day \(c.nextDay).")
+        if let last = c.history.first {
+            lines.append("Last workout: Day \(last.day) \"\(last.title)\" on \(last.date).")
+        }
+        return "The person's current Band Lab data (use it when relevant; it reflects right now):\n- "
+            + lines.joined(separator: "\n- ")
+    }
 }

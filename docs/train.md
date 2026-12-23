@@ -35,7 +35,8 @@ the band. Code: `ios/BandLab/Training/` (plan, suggestion engine, drawings, coac
   launch and nudges `DayTracker` once on its first reading of the day. Needs Apple's Motion & Fitness permission
   (`NSMotionUsageDescription`), which the alarm already uses.
 - Food logging is AI-assisted and free: type a meal like "plate of pasta bolognese" and Apple's on-device model
-  (Foundation Models, iOS 26 + Apple Intelligence) estimates the macros — no network, no API key, no cost. You can
+  (Foundation Models, iOS 26 + Apple Intelligence) estimates the macros — no network, no API key, no cost. If you've added a Gemini key (More ▸ AI coach), the page
+uses Gemini for sharper estimates instead, falling back to the on-device model when offline. You can
   edit the estimate before logging. `FoodAI` wraps the model and reports `available`/`unavailableReason`; when it is
   off the page falls back to the learned quick-adds and typed numbers. There is no fixed quick-add list: the
   `FREQUENT` row is your most-logged foods (`TrainCoach.frequentFoods`), each re-logged with its remembered macros.
@@ -58,8 +59,13 @@ Gemini. Reached from More ▸ AI coach ▸ "Ask the coach" (`AskCoachView`, `Coa
 Gemini API key from aistudio.google.com/apikey, pasted once in More ▸ AI coach and kept in the iOS Keychain
 (`CoachKeychain`) — never in the app's code, the SQLite store, or a backup. The client (`GeminiClient`) calls the
 v1beta `generateContent` REST API with the key in the `x-goog-api-key` header, defaults to the `gemini-flash-latest`
-model and auto-discovers a current model via ListModels if that name 404s. Only your questions and the chat so
-far are sent to Google — none of your health, recovery or food data from the app. Gemini's free tier may use inputs to improve Google's products, so the
+model and auto-discovers a current model via ListModels if that name 404s. The same key and client also power the
+Food page's macro estimates (`GeminiClient.estimateFood` → `MacroGuess`): with a key set, the Food page uses Gemini
+and falls back to Apple's on-device model offline or when no key is set. Your questions and the running chat are
+sent to Google; with "Let the coach see my data" on (More ▸ AI coach, default on, `CoachChat.shareData`),
+`CoachContext.summary()` also sends a short, non-identifying summary of recovery, sleep, food and training so the
+answers fit the person — never a name or birth date. Gemini's free tier may use what is sent to improve Google's
+products, so the switch turns it off to keep questions generic. Food estimates send only the meal description. Gemini's free tier may use inputs to improve Google's products, so the
 screen warns you to keep anything private out of it.
 
 ## Tests

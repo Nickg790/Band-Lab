@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var geminiKey = ""
     @State private var keySaved = false
     @State private var keyMsg = ""
+    @State private var shareData = CoachChat.shareData
 
     private func saveKey() {
         let v = geminiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -79,8 +80,10 @@ struct SettingsView: View {
                         }
                     }
                     if !keyMsg.isEmpty { Text(keyMsg).font(.footnote).foregroundStyle(.secondary) }
+                    Toggle("Let the coach see my data", isOn: $shareData)
+                        .onChange(of: shareData) { _, v in CoachChat.shareData = v }
                 } header: { Text("AI coach") } footer: {
-                    Text("Ask training, food, recovery and supplement questions, answered by Google's Gemini. Get a free key at aistudio.google.com/apikey and paste it once — it's kept only on this phone (never in the app's code or your backups). Your questions go to Google, so don't include anything private, and keep your health data out of it.")
+                    Text("Ask training, food and recovery questions — and get Food-page macro estimates — powered by Google's Gemini. Get a free key at aistudio.google.com/apikey and paste it once; it's kept only on this phone (never in the app's code or your backups). Your questions go to Google. With \"Let the coach see my data\" on, a short summary of your recovery, sleep, food and training is sent too (never your name) so answers fit you — Google's free tier may use what's sent to improve its products, so switch it off to keep questions generic. Food estimates send only what you typed.")
                 }
                 .listRowBackground(Theme.card)
                 Section {
