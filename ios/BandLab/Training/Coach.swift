@@ -67,10 +67,10 @@ enum CoachError: LocalizedError {
 /// Auth: the key goes in the `x-goog-api-key` header, never in the URL.
 enum GeminiClient {
     private static let base = "https://generativelanguage.googleapis.com/v1beta"
-    private static let defaultModel = "gemini-flash-latest"
-    private static let modelKey = "coach.model"
+    private static let defaultModel = "gemini-flash-lite-latest"
+    private static let modelKey = "coach.model.v2"
 
-    /// The model to use. Defaults to the "-latest" flash alias; replaced by a discovered one if that 404s.
+    /// The model to use. Defaults to the fast flash-lite alias; replaced by a discovered one if that 404s.
     static var model: String {
         get { UserDefaults.standard.string(forKey: modelKey) ?? defaultModel }
         set { UserDefaults.standard.set(newValue, forKey: modelKey) }
@@ -199,7 +199,7 @@ enum GeminiClient {
 
     private static func pick(from models: [[String: Any]]) -> String? {
         let exclude = ["embedding", "embed", "aqa", "vision", "imagen", "image", "tts", "audio", "-live", "veo", "robotics", "gemma"]
-        struct Cand { let id: String; let flash: Bool; let stable: Bool; let full: Bool; let ver: Double }
+        struct Cand { let id: String; let flash: Bool; let lite: Bool; let stable: Bool; let ver: Double }
         var cands: [Cand] = []
         for m in models {
             guard let name = m["name"] as? String else { continue }
@@ -210,13 +210,13 @@ enum GeminiClient {
             guard low.contains("gemini"), !exclude.contains(where: { low.contains($0) }) else { continue }
             cands.append(Cand(id: id,
                               flash: low.contains("flash"),
+                              lite: low.contains("lite"),
                               stable: !(low.contains("preview") || low.contains("exp")),
-                              full: !low.contains("lite"),
                               ver: firstNumber(low) ?? 0))
         }
-        // Prefer Flash, then stable over preview, then full over lite, then the newest version.
+        // Prefer Flash, then the faster "lite" variant, then stable over preview, then the newest version.
         return cands.sorted {
-            (bit($0.flash), bit($0.stable), bit($0.full), $0.ver) > (bit($1.flash), bit($1.stable), bit($1.full), $1.ver)
+            (bit($0.flash), bit($0.lite), bit($0.stable), $0.ver) > (bit($1.flash), bit($1.lite), bit($1.stable), $1.ver)
         }.first?.id
     }
 
