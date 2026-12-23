@@ -77,30 +77,45 @@ enum GeminiClient {
     }
 
     /// One coach turn. `history` is the whole conversation (oldest first), ending with the new question.
-    static func reply(system: String, history: [(role: CoachChat.Role, text: String)], key: String) async throws -> String {
+    /// `imageJPEG`, when set, is attached to that last turn (used by the Food page's photo estimates).
+    static func reply(system: String, history: [(role: CoachChat.Role, text: String)],
+                      key: String, imageJPEG: Data? = nil) async throws -> String {
         do {
-            return try await call(model: model, system: system, history: history, key: key)
+            return try await call(model: model, system: system, history: history, key: key, imageJPEG: imageJPEG)
         } catch CoachError.modelNotFound {
             // The stored/default model name is gone (Google renamed it). Discover a current one, once.
             guard let found = try await discoverModel(key: key) else { throw CoachError.modelNotFound }
             model = found
-            return try await call(model: found, system: system, history: history, key: key)
+            return try await call(model: found, system: system, history: history, key: key, imageJPEG: imageJPEG)
         }
     }
 
+    private static let foodSystem = """
+    You estimate the nutrition of a meal or food for an adult, from a short description or a photo. Give your \
+    single best estimate for the WHOLE portion described or shown; assume a typical portion when no amount is \
+    given. Reply with ONLY a compact JSON object and nothing else, exactly: \
+    {"name":"short food name","kcal":int,"protein":int,"carbs":int,"fat":int}. Use realistic, non-zero whole \
+    numbers; macros in grams. If there is no food at all, reply {"name":"none","kcal":0,"protein":0,"carbs":0,"fat":0}.
+    """
+
     /// A free-text food/meal → macro estimate, using the same key. Returns whole-gram macros.
     static func estimateFood(_ description: String, key: String) async throws -> MacroGuess {
-        let sys = """
-        You estimate the nutrition of a described meal or food for an adult. Given a short description such \
-        as "plate of pasta bolognese" or "2 eggs and toast", give your single best estimate for the WHOLE \
-        described amount; assume a typical portion when no amount is given. Reply with ONLY a compact JSON \
-        object and nothing else, exactly: {"name":"short food name","kcal":int,"protein":int,"carbs":int,"fat":int}. \
-        Use realistic, non-zero whole numbers; macros in grams.
-        """
-        let text = try await reply(system: sys,
+        let text = try await reply(system: foodSystem,
                                    history: [(role: .user, text: "Estimate the nutrition of: \(description)")],
                                    key: key)
         return try parseMacros(from: text, fallback: description)
+    }
+
+    /// A food photo → macro estimate. `jpeg` is a re-encoded (EXIF-free) image; no personal context is sent.
+    static func estimateFood(photo jpeg: Data, key: String) async throws -> MacroGuess {
+        let text = try await reply(system: foodSystem,
+                                   history: [(role: .user, text: "Estimate the nutrition of the food in this photo.")],
+                                   key: key, imageJPEG: jpeg)
+        let g = try parseMacros(from: text, fallback: "Meal photo")
+        guard g.name.lowercased() != "none", g.kcal > 0 else {
+            throw CoachError.api(0, "No food found in that photo. Try another shot, or type it above.")
+        }
+        return g
     }
 
     private static func parseMacros(from text: String, fallback: String) throws -> MacroGuess {
@@ -122,16 +137,23 @@ enum GeminiClient {
     }
 
     private static func call(model: String, system: String,
-                             history: [(role: CoachChat.Role, text: String)], key: String) async throws -> String {
+                             history: [(role: CoachChat.Role, text: String)],
+                             key: String, imageJPEG: Data? = nil) async throws -> String {
         guard let url = URL(string: "\(base)/models/\(model):generateContent") else { throw CoachError.modelNotFound }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-        req.timeoutInterval = 30
+        req.timeoutInterval = imageJPEG == nil ? 30 : 45   // uploads need a little longer
 
-        let contents: [[String: Any]] = history.suffix(19).map { turn in
+        var contents: [[String: Any]] = history.suffix(19).map { turn in
             ["role": turn.role == .user ? "user" : "model", "parts": [["text": turn.text]]]
+        }
+        // Attach an image to the latest (user) turn for photo estimates. base64EncodedString() is single-line.
+        if let imageJPEG, !contents.isEmpty,
+           var parts = contents[contents.count - 1]["parts"] as? [[String: Any]] {
+            parts.append(["inlineData": ["mimeType": "image/jpeg", "data": imageJPEG.base64EncodedString()]])
+            contents[contents.count - 1]["parts"] = parts
         }
         let body: [String: Any] = [
             "systemInstruction": ["parts": [["text": system]]],

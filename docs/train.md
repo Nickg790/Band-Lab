@@ -47,26 +47,35 @@ uses Gemini for sharper estimates instead, falling back to the on-device model w
   or API key (`FoodLookup`). Only the barcode number is sent; no personal data. The lookup returns per-serving and/or
   per-100 g macros; `ScannedFoodEditor` lets you pick servings (or grams) and logs the scaled macros through the same
   `logFood`. Not found / offline falls back to the typed/AI entry. Needs camera permission (`NSCameraUsageDescription`).
+- Food photo: "Food photo" (beside the scanner) estimates macros from a picture. Camera capture uses `CameraPicker`
+  (UIImagePickerController); the library uses SwiftUI `PhotosPicker` (runs out of process, no library permission).
+  The image is downscaled and re-encoded (`UIImage.foodUploadJPEG`, ~1024 px, which also strips any EXIF/GPS) and
+  sent to Gemini (`GeminiClient.estimateFood(photo:)`, inline base64, no personal context). Needs a Gemini key —
+  there is no on-device photo fallback; the button is disabled without one.
 
 ## Storage
 Table `train (kind, key, json)` in `bandlab.sqlite`: kinds `workout`, `draft`, `body`, `food`, `foodlog`, `prefs`. It
-is part of the normal database backup and stays on the phone. The one network call anywhere in Train is the barcode
-lookup, which sends only the scanned number to Open Food Facts; macro estimates and everything else stay on device. (The AI coach in More makes its own network call — see below.)
+is part of the normal database backup and stays on the phone. Train's network calls are the barcode lookup (only the
+scanned number, to Open Food Facts) and — when a Gemini key is set — the Food page's macro estimates, which send the
+typed meal or the chosen photo to Google (see the AI coach below). With no key, estimates run on Apple's on-device
+model and nothing leaves the phone. (The AI coach in More makes its own network call — see below.)
 
 ## AI coach
 Ask training, nutrition, recovery and supplement questions in plain language and get answers from Google's
 Gemini. Reached from More ▸ AI coach ▸ "Ask the coach" (`AskCoachView`, `CoachChat`). Opt-in: it needs a free
 Gemini API key from aistudio.google.com/apikey, pasted once in More ▸ AI coach and kept in the iOS Keychain
 (`CoachKeychain`) — never in the app's code, the SQLite store, or a backup. The client (`GeminiClient`) calls the
-v1beta `generateContent` REST API with the key in the `x-goog-api-key` header, defaults to the `gemini-flash-latest`
-model and auto-discovers a current model via ListModels if that name 404s. The same key and client also power the
-Food page's macro estimates (`GeminiClient.estimateFood` → `MacroGuess`): with a key set, the Food page uses Gemini
-and falls back to Apple's on-device model offline or when no key is set. Your questions and the running chat are
+v1beta `generateContent` REST API with the key in the `x-goog-api-key` header, defaults to the fast
+`gemini-flash-lite-latest` model and auto-discovers a current model via ListModels if that name 404s. The same key and
+client also power the Food page's macro estimates (`GeminiClient.estimateFood` for typed meals and `estimateFood(photo:)`
+for photos → `MacroGuess`): with a key set, the Food page uses Gemini for typed meals (and photos) and falls back to
+Apple's on-device model offline or when no key is set (photos have no on-device fallback). Your questions and the running chat are
 sent to Google; with "Let the coach see my data" on (More ▸ AI coach, default on, `CoachChat.shareData`),
 `CoachContext.summary()` also sends a short, non-identifying summary of recovery, sleep, food and training so the
 answers fit the person — never a name or birth date. Gemini's free tier may use what is sent to improve Google's
-products, so the switch turns it off to keep questions generic. Food estimates send only the meal description. Gemini's free tier may use inputs to improve Google's products, so the
-screen warns you to keep anything private out of it.
+products, so the switch turns it off to keep questions generic. Food estimates send only the typed meal or the photo
+you pick (no personal context). Gemini's free tier may use inputs to improve Google's products, so the screen warns
+you to keep anything private out of it.
 
 ## Tests
 The Foundation-only files (`TrainPlan`, `TrainEngine`, `TrainDrawing*`) compile without SwiftUI, so the suggestion

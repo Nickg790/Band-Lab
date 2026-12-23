@@ -1,5 +1,7 @@
 import SwiftUI
 import Charts
+import PhotosUI
+import UIKit
 
 // Train tab: workout summary, Progress page, Food page and plan settings.
 
@@ -472,6 +474,10 @@ struct TrainFoodPage: View {
     @State private var scanning = false
     @State private var scanError: String?
     @State private var scanned: ScannedFood?
+    @State private var photoItem: PhotosPickerItem?
+    @State private var showPhotoChoice = false
+    @State private var showLibrary = false
+    @State private var showCamera = false
     @FocusState private var entryFocused: Bool
 
     var body: some View {
@@ -489,11 +495,21 @@ struct TrainFoodPage: View {
                     Spacer()
                 }
                 entryField
-                scanButton
+                HStack(spacing: 8) { scanButton; photoButton }
+                if CoachKeychain.get()?.isEmpty != false && FoodAI.available {
+                    Text("Tip: add a free Gemini key in More ▸ AI coach to estimate food straight from a photo.")
+                        .font(.caption2).foregroundStyle(Theme.secondaryText)
+                }
                 if scanning {
                     HStack(spacing: 8) {
                         ProgressView()
                         Text("Looking up the barcode…").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if estimating && !showEstimate {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Estimating…").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if showEstimate { estimatePreview }
@@ -527,6 +543,18 @@ struct TrainFoodPage: View {
                 coach.logFood(name: name, kcal: kcal, protein: protein, carbs: carbs, fat: fat)
             }
         }
+        .confirmationDialog("Add a food photo", isPresented: $showPhotoChoice, titleVisibility: .visible) {
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button("Take a photo") { showCamera = true }
+            }
+            Button("Choose from library") { showLibrary = true }
+        }
+        .photosPicker(isPresented: $showLibrary, selection: $photoItem, matching: .images)
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { img in showCamera = false; handlePhoto(img) }
+                .ignoresSafeArea()
+        }
+        .onChange(of: photoItem) { _, item in loadLibraryPhoto(item) }
         .onAppear { ped.start() }
     }
 
@@ -544,6 +572,64 @@ struct TrainFoodPage: View {
         scanError = nil
         entryFocused = false
         showScanner = true
+    }
+
+    private var photoButton: some View {
+        Button { startPhoto() } label: {
+            Label("Food photo", systemImage: "camera")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .disabled(estimating || CoachKeychain.get()?.isEmpty != false)
+    }
+
+    private func startPhoto() {
+        aiError = nil
+        entryFocused = false
+        showPhotoChoice = true
+    }
+
+    /// Load the library pick (a PhotosPickerItem) into a UIImage, then estimate from it.
+    private func loadLibraryPhoto(_ item: PhotosPickerItem?) {
+        guard let item else { return }
+        Task {
+            let data = try? await item.loadTransferable(type: Data.self)
+            photoItem = nil
+            if let data, let img = UIImage(data: data) {
+                handlePhoto(img)
+            } else {
+                aiError = "Couldn’t read that photo. Try another one."
+            }
+        }
+    }
+
+    private func handlePhoto(_ image: UIImage) {
+        guard let key = CoachKeychain.get(), !key.isEmpty else {
+            aiError = "Food photos use Gemini — add a free key in More ▸ AI coach first."
+            return
+        }
+        guard let jpeg = image.foodUploadJPEG() else {
+            aiError = "Couldn’t read that photo. Try another one."
+            return
+        }
+        aiError = nil
+        clearEstimate()
+        estimating = true
+        Task {
+            do {
+                let g = try await GeminiClient.estimateFood(photo: jpeg, key: key)
+                gName = g.name.isEmpty ? "Meal photo" : g.name
+                gKcal = String(g.kcal); gProtein = String(g.protein); gCarbs = String(g.carbs); gFat = String(g.fat)
+                usedGemini = true
+                showEstimate = true
+            } catch let e as CoachError {
+                aiError = e.errorDescription
+            } catch {
+                aiError = "Couldn’t estimate that photo. Try again, or type it above."
+            }
+            estimating = false
+        }
     }
 
     private func lookUp(_ code: String) {
