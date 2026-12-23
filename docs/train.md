@@ -50,7 +50,17 @@ the band. Code: `ios/BandLab/Training/` (plan, suggestion engine, drawings, coac
 ## Storage
 Table `train (kind, key, json)` in `bandlab.sqlite`: kinds `workout`, `draft`, `body`, `food`, `foodlog`, `prefs`. It
 is part of the normal database backup and stays on the phone. The one network call anywhere in Train is the barcode
-lookup, which sends only the scanned number to Open Food Facts; macro estimates and everything else stay on device.
+lookup, which sends only the scanned number to Open Food Facts; macro estimates and everything else stay on device. (The AI coach in More makes its own network call — see below.)
+
+## AI coach
+Ask training, nutrition, recovery and supplement questions in plain language and get answers from Google's
+Gemini. Reached from More ▸ AI coach ▸ "Ask the coach" (`AskCoachView`, `CoachChat`). Opt-in: it needs a free
+Gemini API key from aistudio.google.com/apikey, pasted once in More ▸ AI coach and kept in the iOS Keychain
+(`CoachKeychain`) — never in the app's code, the SQLite store, or a backup. The client (`GeminiClient`) calls the
+v1beta `generateContent` REST API with the key in the `x-goog-api-key` header, defaults to the `gemini-flash-latest`
+model and auto-discovers a current model via ListModels if that name 404s. Only your questions and the chat so
+far are sent to Google — none of your health, recovery or food data from the app. Gemini's free tier may use inputs to improve Google's products, so the
+screen warns you to keep anything private out of it.
 
 ## Tests
 The Foundation-only files (`TrainPlan`, `TrainEngine`, `TrainDrawing*`) compile without SwiftUI, so the suggestion

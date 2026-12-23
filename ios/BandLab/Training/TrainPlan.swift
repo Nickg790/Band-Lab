@@ -32,7 +32,7 @@ enum TrainPlan {
             ("Low-to-high cable fly", 3, "10-15", "Pulleys low, bring your hands up to chin height. Upper chest."),
             ("Lat pulldown", 2, "8-12", "Holds your back. No machine: kneeling cable pulldown."),
             ("Bayesian cable curl", 3, "10-15", "Face away from the cable, arm behind you, for a big stretch."),
-            ("Cable crunch", 3, "10-15", "Kneeling. Curl your ribs toward your hips."),
+            ("Captain's chair leg raise", 3, "10-15", "Forearms on the pads, back flat. Raise your legs toward your chest, no swinging. Lower slow."),
         ]),
         "B": PlanDay(letter: "B", title: "Chest volume + arms", exercises: [
             ("Feet-elevated push-ups", 2, "max", "Feet on a step or box. Stop about 1 rep short of failure."),
@@ -40,14 +40,14 @@ enum TrainPlan {
             ("Cable lateral raise", 2, "12-20", "Side delts, for width."),
             ("Dumbbell hammer curl", 2, "10-12", "Thumbs up the whole time."),
             ("Rope pushdown", 2, "10-15", "Spread the rope at the bottom."),
-            ("Dead bug", 3, "8/side", "Slow, lower back pressed to the floor. Helps the rib flare."),
+            ("Captain's chair leg raise", 3, "10-15", "Forearms on the pads, back flat. Raise your legs toward your chest, no swinging. Lower slow."),
         ]),
         "C": PlanDay(letter: "C", title: "Heavy chest B", exercises: [
             ("Chest press machine", 3, "8-12", "No machine: standing cable chest press."),
             ("Incline cable press", 3, "10-12", "Pulleys low, press up and in at about 30°."),
             ("Seated cable row", 2, "8-12", "Chest up, no rocking."),
             ("Straight-bar cable curl", 3, "10-12", "Elbows pinned to your sides."),
-            ("Hanging knee raise", 3, "10-15", "Curl your pelvis up, no swinging. No bar: reverse crunch."),
+            ("Captain's chair leg raise", 3, "10-15", "Forearms on the pads, back flat. Raise your legs toward your chest, no swinging. No station: hanging knee raise."),
             ("Cable lateral raise", 2, "12-20", "Lead with the elbow."),
         ]),
         "D": PlanDay(letter: "D", title: "Chest pump + arms", exercises: [
@@ -56,7 +56,7 @@ enum TrainPlan {
             ("Dumbbell curl", 2, "10-12", "No swinging. Lower slowly."),
             ("Overhead cable triceps extension", 2, "10-15", "Big stretch overhead."),
             ("Face pull", 2, "15-20", "Rear delts and posture."),
-            ("Cable crunch", 3, "10-15", "Kneeling. Curl your ribs toward your hips."),
+            ("Captain's chair leg raise", 3, "10-15", "Forearms on the pads, back flat. Raise your legs toward your chest, no swinging. Lower slow."),
         ]),
     ]
 
@@ -84,6 +84,7 @@ enum TrainPlan {
             LibExercise(name: "Single-arm cable curl", reps: "10-15", note: "Slow on the way down."),
         ],
         .abs: [
+            LibExercise(name: "Captain's chair leg raise", reps: "10-15", note: "Forearms on the pads, back flat. Raise your legs toward your chest, no swinging."),
             LibExercise(name: "Cable crunch", reps: "10-15", note: "Kneeling. Curl your ribs toward your hips."),
             LibExercise(name: "Dead bug", reps: "8/side", note: "Slow, lower back pressed to the floor. Helps the rib flare."),
             LibExercise(name: "Hanging knee raise", reps: "10-15", note: "Curl your pelvis up, no swinging."),
@@ -132,7 +133,7 @@ enum TrainPlan {
         "Seated cable row": "Machine row", "Bayesian cable curl": "Single-arm cable curl",
         "Straight-bar cable curl": "Dumbbell curl", "Dumbbell curl": "Straight-bar cable curl",
         "Dumbbell hammer curl": "Rope hammer curl", "Cable crunch": "Ab crunch machine",
-        "Hanging knee raise": "Reverse crunch", "Dead bug": "Pallof press",
+        "Captain's chair leg raise": "Hanging knee raise", "Hanging knee raise": "Reverse crunch", "Dead bug": "Pallof press",
         "Cable lateral raise": "Dumbbell lateral raise", "Rope pushdown": "Straight-bar pushdown",
         "Overhead cable triceps extension": "Single-arm cable extension", "Face pull": "Reverse cable fly",
     ]
@@ -166,7 +167,7 @@ enum TrainPlan {
         let n = name.lowercased()
         let rules: [(MuscleGroup, [String])] = [
             (.legs, ["leg ", "leg-", "calf", "squat", "lunge", "glute", "hamstring", "quad"]),
-            (.abs, ["crunch", "knee raise", "plank", "dead bug", "pallof", " abs", "sit-up", "situp"]),
+            (.abs, ["crunch", "knee raise", "leg raise", "captain", "plank", "dead bug", "pallof", " abs", "sit-up", "situp"]),
             (.triceps, ["pushdown", "tricep", "skull"]),
             (.biceps, ["curl"]),
             (.shoulders, ["lateral", "delt", "shoulder", "reverse fly", "reverse cable fly"]),

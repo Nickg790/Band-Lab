@@ -9,6 +9,18 @@ struct SettingsView: View {
     @State private var importing = false
     @State private var message = ""
     @State private var size: Int64 = Store.shared.fileSize()
+    @State private var geminiKey = ""
+    @State private var keySaved = false
+    @State private var keyMsg = ""
+
+    private func saveKey() {
+        let v = geminiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !v.isEmpty else { return }
+        let ok = CoachKeychain.set(v)
+        keySaved = ok
+        geminiKey = ""
+        keyMsg = ok ? "Saved — ask the coach anything." : "Couldn't save the key, try again."
+    }
 
     var body: some View {
         NavigationStack {
@@ -45,6 +57,32 @@ struct SettingsView: View {
                 }
                 .listRowBackground(Theme.card)
                 .onChange(of: profile) { _, p in Profile.current = p }
+                Section {
+                    NavigationLink { AskCoachView() } label: {
+                        Label("Ask the coach", systemImage: "text.bubble")
+                    }
+                    SecureField(keySaved ? "Replace saved key" : "Paste your Gemini key", text: $geminiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onSubmit(saveKey)
+                    HStack {
+                        Button(keySaved ? "Update key" : "Save key", action: saveKey)
+                            .buttonStyle(.borderless)
+                            .disabled(geminiKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                        if keySaved {
+                            Spacer()
+                            Button("Remove", role: .destructive) {
+                                CoachKeychain.set(nil); geminiKey = ""; keySaved = false
+                                keyMsg = "Key removed."
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    if !keyMsg.isEmpty { Text(keyMsg).font(.footnote).foregroundStyle(.secondary) }
+                } header: { Text("AI coach") } footer: {
+                    Text("Ask training, food, recovery and supplement questions, answered by Google's Gemini. Get a free key at aistudio.google.com/apikey and paste it once — it's kept only on this phone (never in the app's code or your backups). Your questions go to Google, so don't include anything private, and keep your health data out of it.")
+                }
+                .listRowBackground(Theme.card)
                 Section {
                     Stepper("Keep raw data \(rawDays) days", value: $rawDays, in: 3...60, step: 1)
                         .onChange(of: rawDays) { _, d in Settings.rawRetentionDays = d }
@@ -84,7 +122,10 @@ struct SettingsView: View {
                     }
                 }
             }
-            .onAppear { size = Store.shared.fileSize() }
+            .onAppear {
+                size = Store.shared.fileSize()
+                keySaved = CoachKeychain.get()?.isEmpty == false
+            }
         }
     }
 }

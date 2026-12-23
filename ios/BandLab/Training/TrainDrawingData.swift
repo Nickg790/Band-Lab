@@ -60,6 +60,7 @@ extension TrainDrawing {
         "Ab crunch machine": "crunch",
         "Dead bug": "deadbug",
         "Hanging knee raise": "knee",
+        "Captain's chair leg raise": "knee",
         "Reverse crunch": "revcrunch",
         "Pallof press": "cpress",
         "Plank": "plank",

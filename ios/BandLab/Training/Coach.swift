@@ -1,0 +1,254 @@
+import Foundation
+import Security
+
+// The in-app AI coach: ask training / nutrition / recovery questions and get answers from Google's
+// Gemini. The key is yours, pasted once in More ▸ AI coach and kept in the iOS Keychain — never in
+// the app's code, its database, or a backup. Only your questions and the chat so far are sent to Google —
+// none of your health, recovery or food data from the app.
+
+/// The Gemini API key, stored in the iOS Keychain (not UserDefaults or the SQLite store, so it never
+/// lands in an export or iCloud backup of the database).
+enum CoachKeychain {
+    private static let service = "dev.bandlab.coach"
+    private static let account = "gemini.apiKey"
+
+    /// Save a key (trimmed). Passing nil/empty removes it. Returns whether the store succeeded.
+    @discardableResult
+    static func set(_ value: String?) -> Bool {
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                   kSecAttrService as String: service,
+                                   kSecAttrAccount as String: account]
+        SecItemDelete(base as CFDictionary)
+        guard let v = value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty,
+              let data = v.data(using: .utf8) else { return true }   // removing is success
+        var add = base
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
+    /// The saved key, or nil if none.
+    static func get() -> String? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: service,
+                                kSecAttrAccount as String: account,
+                                kSecReturnData as String: true,
+                                kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+              let data = out as? Data, let s = String(data: data, encoding: .utf8) else { return nil }
+        return s
+    }
+}
+
+enum CoachError: LocalizedError {
+    case noKey
+    case network
+    case modelNotFound
+    case blocked(String)
+    case empty
+    case api(Int, String)   // Google's status code + message — the only debug channel on-device
+
+    var errorDescription: String? {
+        switch self {
+        case .noKey:         return "Add your free Gemini key in More ▸ AI coach first."
+        case .network:       return "Couldn't reach Google. Check your connection and try again."
+        case .modelNotFound: return "No available Gemini model for this key yet — the free tier may still be enabling. Try again in a minute."
+        case .blocked(let r): return "Google blocked that request (\(r)). Try rephrasing it."
+        case .empty:         return "No answer came back. Try again."
+        case .api(let code, let msg): return code == 0 ? msg : "Gemini error \(code): \(msg)"
+        }
+    }
+}
+
+/// A thin client for Gemini's v1beta generateContent REST API.
+/// Endpoint: POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent
+/// Auth: the key goes in the `x-goog-api-key` header, never in the URL.
+enum GeminiClient {
+    private static let base = "https://generativelanguage.googleapis.com/v1beta"
+    private static let defaultModel = "gemini-flash-latest"
+    private static let modelKey = "coach.model"
+
+    /// The model to use. Defaults to the "-latest" flash alias; replaced by a discovered one if that 404s.
+    static var model: String {
+        get { UserDefaults.standard.string(forKey: modelKey) ?? defaultModel }
+        set { UserDefaults.standard.set(newValue, forKey: modelKey) }
+    }
+
+    /// One coach turn. `history` is the whole conversation (oldest first), ending with the new question.
+    static func reply(system: String, history: [(role: CoachChat.Role, text: String)], key: String) async throws -> String {
+        do {
+            return try await call(model: model, system: system, history: history, key: key)
+        } catch CoachError.modelNotFound {
+            // The stored/default model name is gone (Google renamed it). Discover a current one, once.
+            guard let found = try await discoverModel(key: key) else { throw CoachError.modelNotFound }
+            model = found
+            return try await call(model: found, system: system, history: history, key: key)
+        }
+    }
+
+    private static func call(model: String, system: String,
+                             history: [(role: CoachChat.Role, text: String)], key: String) async throws -> String {
+        guard let url = URL(string: "\(base)/models/\(model):generateContent") else { throw CoachError.modelNotFound }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        req.timeoutInterval = 30
+
+        let contents: [[String: Any]] = history.suffix(19).map { turn in
+            ["role": turn.role == .user ? "user" : "model", "parts": [["text": turn.text]]]
+        }
+        let body: [String: Any] = [
+            "systemInstruction": ["parts": [["text": system]]],
+            "contents": contents
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await URLSession.shared.data(for: req) }
+        catch { throw CoachError.network }
+
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let err = root?["error"] as? [String: Any]
+        if let code = (resp as? HTTPURLResponse)?.statusCode, code != 200 {
+            let msg = (err?["message"] as? String) ?? "HTTP \(code)"
+            let status = (err?["status"] as? String) ?? ""
+            if code == 404 || status == "NOT_FOUND" { throw CoachError.modelNotFound }
+            throw CoachError.api(code, msg)   // 400 (often a bad key), 403, 429, 5xx
+        }
+        guard let root else { throw CoachError.network }
+
+        if let pf = root["promptFeedback"] as? [String: Any], let reason = pf["blockReason"] as? String {
+            throw CoachError.blocked(reason)
+        }
+        guard let candidates = root["candidates"] as? [[String: Any]], let first = candidates.first else {
+            throw CoachError.empty
+        }
+        let parts = ((first["content"] as? [String: Any])?["parts"] as? [[String: Any]]) ?? []
+        let text = parts.compactMap { part -> String? in
+            if (part["thought"] as? Bool) == true { return nil }   // skip any "thinking" parts
+            return part["text"] as? String
+        }.joined()
+
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            switch first["finishReason"] as? String {
+            case "MAX_TOKENS": throw CoachError.api(0, "The answer was cut off. Try a shorter question.")
+            case "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST": throw CoachError.blocked(first["finishReason"] as? String ?? "safety")
+            default: throw CoachError.empty
+            }
+        }
+        return text
+    }
+
+    /// Ask the API which models this key can use, and pick a current text model (prefer stable Flash, newest).
+    private static func discoverModel(key: String) async throws -> String? {
+        var comps = URLComponents(string: "\(base)/models")!
+        comps.queryItems = [URLQueryItem(name: "pageSize", value: "1000")]
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        req.timeoutInterval = 30
+
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await URLSession.shared.data(for: req) }
+        catch { throw CoachError.network }
+
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if let code = (resp as? HTTPURLResponse)?.statusCode, code != 200 {
+            let msg = ((root?["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)"
+            throw CoachError.api(code, msg)
+        }
+        let models = (root?["models"] as? [[String: Any]]) ?? []
+        return pick(from: models)
+    }
+
+    private static func pick(from models: [[String: Any]]) -> String? {
+        let exclude = ["embedding", "embed", "aqa", "vision", "imagen", "image", "tts", "audio", "-live", "veo", "robotics", "gemma"]
+        struct Cand { let id: String; let flash: Bool; let stable: Bool; let full: Bool; let ver: Double }
+        var cands: [Cand] = []
+        for m in models {
+            guard let name = m["name"] as? String else { continue }
+            let methods = (m["supportedGenerationMethods"] as? [String]) ?? (m["supportedActions"] as? [String]) ?? []
+            guard methods.contains("generateContent") else { continue }
+            let id = name.hasPrefix("models/") ? String(name.dropFirst("models/".count)) : name
+            let low = id.lowercased()
+            guard low.contains("gemini"), !exclude.contains(where: { low.contains($0) }) else { continue }
+            cands.append(Cand(id: id,
+                              flash: low.contains("flash"),
+                              stable: !(low.contains("preview") || low.contains("exp")),
+                              full: !low.contains("lite"),
+                              ver: firstNumber(low) ?? 0))
+        }
+        // Prefer Flash, then stable over preview, then full over lite, then the newest version.
+        return cands.sorted {
+            (bit($0.flash), bit($0.stable), bit($0.full), $0.ver) > (bit($1.flash), bit($1.stable), bit($1.full), $1.ver)
+        }.first?.id
+    }
+
+    private static func bit(_ b: Bool) -> Int { b ? 1 : 0 }
+
+    private static func firstNumber(_ s: String) -> Double? {
+        guard let r = s.range(of: #"[0-9]+(\.[0-9]+)?"#, options: .regularExpression) else { return nil }
+        return Double(String(s[r]))
+    }
+}
+
+/// The coach conversation shown on the Ask screen. Main thread only.
+@MainActor
+final class CoachChat: ObservableObject {
+    enum Role { case user, coach }
+    struct Msg: Identifiable, Equatable { let id = UUID(); let role: Role; var text: String }
+
+    static let shared = CoachChat()
+
+    @Published var messages: [Msg] = []
+    @Published var input = ""
+    @Published var sending = false
+    @Published var error: String?
+
+    var hasKey: Bool { CoachKeychain.get()?.isEmpty == false }
+
+    func send() {
+        let question = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !sending else { return }
+        guard let key = CoachKeychain.get(), !key.isEmpty else { error = CoachError.noKey.errorDescription; return }
+        error = nil
+        input = ""
+        messages.append(Msg(role: .user, text: question))
+        sending = true
+        let convo = messages.map { (role: $0.role, text: $0.text) }
+        Task {
+            do {
+                let answer = try await GeminiClient.reply(system: Self.system, history: convo, key: key)
+                messages.append(Msg(role: .coach, text: answer))
+            } catch {
+                // Drop the unanswered question so a retry doesn't send two user turns in a row; put it back in the box.
+                if messages.last?.role == .user { messages.removeLast() }
+                input = question
+                self.error = (error as? LocalizedError)?.errorDescription ?? "Something went wrong."
+            }
+            sending = false
+        }
+    }
+
+    func clear() {
+        messages.removeAll()
+        error = nil
+    }
+
+    static let system = """
+    You are Band Lab's in-app coach — a knowledgeable, straight-talking strength, nutrition and recovery \
+    coach for an adult who lifts weights.
+
+    How to answer:
+    - Lead with the direct answer, then a brief why. Be concise.
+    - Ground advice in mainstream exercise-science and nutrition evidence. Be honest about what is \
+    well-supported versus uncertain, and say plainly when something barely matters.
+    - Give real numbers — doses, grams, reps, sets, timing — when asked.
+    - You may use **bold** for key terms and simple "- " bullet lines. Keep answers short and skimmable.
+    - If a question needs the person's specific numbers, ask for them.
+    - You are not a doctor. For injuries, symptoms, medications or medical conditions, give general \
+    information and suggest they see a professional; never give prescription-drug dosing.
+    """
+}
